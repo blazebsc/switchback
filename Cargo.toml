@@ -1,0 +1,23 @@
+[package]
+name = "switchback"
+version = "0.1.0"
+edition = "2021"
+description = "Clean-room open-source replacement for Samsung Smart Switch (Linux first)"
+license = "GPL-3.0-or-later"
+
+[features]
+gui = ["dep:gpui-kit", "dep:gpui"]
+
+[dependencies]
+gpui-kit = { version = "1", optional = true }
+gpui = { version = "0.3", optional = true }
+rusb = { version = "0.9.4", features = ["vendored"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+aes = "0.8"
+getrandom = "0.2"
+base64 = "0.22"
+
+[profile.release]
+lto = true
