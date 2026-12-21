@@ -302,9 +302,7 @@ pub fn backup_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
         .to_string();
     progress!(log, "launch_ssm ok (dummy {}…)", &dummy[..dummy.len().min(8)]);
     let key = crate::backup::derive_key(&dummy);
-    let resp = client.vendor_request_wrapped(
-        "{\"command\":\"receive_file\",\"code\":0,\"path\":\"/SmartSwitch/OtgBackupTemp/DeviceInfo.json\"}",
-    )?;
+    let resp = receive_device_info(client, log)?;
     let device_data = resp.get("data").cloned().unwrap_or(serde_json::Value::Null);
     let model = device_data
         .get("ModelName")
@@ -502,6 +500,24 @@ pub fn backup_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
 /// without transferring anything. Lets the GUI show category choices with
 /// sizes before a backup begins. Mirrors the backup prefix on purpose, so
 /// the verified backup flow stays untouched.
+/// Ask the phone app for DeviceInfo.json. The phone app only answers
+/// after the user taps through its prompt, so warn first and retry
+/// once when the first attempt times out instead of failing outright.
+fn receive_device_info(client: &mut MtpClient<crate::transport::RusbTransport>,
+    log: &mut dyn FnMut(String),
+) -> Result<serde_json::Value> {
+    progress!(log, "Waiting for the phone app. Unlock the phone and tap its prompt if one appears.");
+    let request = "{\"command\":\"receive_file\",\"code\":0,\"path\":\"/SmartSwitch/OtgBackupTemp/DeviceInfo.json\"}";
+    match client.vendor_request_wrapped(request) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            progress!(log, "Phone did not answer yet ({e}). Tap the prompt on the phone, retrying once.");
+            client.vendor_request_wrapped(request)
+        }
+    }
+}
+
+
 pub fn fetch_item_categories(client: &mut MtpClient<crate::transport::RusbTransport>,
     log: &mut dyn FnMut(String),
 ) -> Result<Vec<crate::backup::ItemCategory>> {
@@ -524,9 +540,7 @@ pub fn fetch_item_categories(client: &mut MtpClient<crate::transport::RusbTransp
         "launch_ssm -> status={}",
         resp.pointer("/data/status").and_then(|v| v.as_str()).unwrap_or("?")
     );
-    let _device_data = client.vendor_request_wrapped(
-        "{\"command\":\"receive_file\",\"code\":0,\"path\":\"/SmartSwitch/OtgBackupTemp/DeviceInfo.json\"}",
-    )?;
+    let _device_data = receive_device_info(client, log)?;
     let make_folder = |client: &mut MtpClient<crate::transport::RusbTransport>, name: &str| -> Result<serde_json::Value> {
         let inner = format!("{{\"command\":\"make_folder\",\"code\":0,\"path\":[\"/SmartSwitch/OtgBackupTemp/{name}\"]}}");
         client.vendor_request_wrapped(&inner)
@@ -656,9 +670,7 @@ pub fn restore_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
         "launch_ssm -> status={}",
         resp.pointer("/data/status").and_then(|v| v.as_str()).unwrap_or("?")
     );
-    let resp = client.vendor_request_wrapped(
-        "{\"command\":\"receive_file\",\"code\":0,\"path\":\"/SmartSwitch/OtgBackupTemp/DeviceInfo.json\"}",
-    )?;
+    let resp = receive_device_info(client, log)?;
     let target_model = resp
         .pointer("/data/ModelName")
         .and_then(|v| v.as_str())

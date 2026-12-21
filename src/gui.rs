@@ -714,7 +714,7 @@ impl GuiApp {
     fn copy_log(&mut self, cx: &mut Context<Self>) {
         let text = self.log_lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n");
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.log_lines.push(SharedString::from("Copied log to clipboard."));
+        self.status = "log copied".into();
         cx.notify();
     }
 

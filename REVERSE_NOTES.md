@@ -611,12 +611,81 @@ Stock Smart Switch PC 4.3.24094.1 in the WinBoat VM, phone in File Transfer
   for live data; `[3 u32]` means no data yet.
 - Unit tests: 18 pass. Live probe command: `samswitch mtp-vendor`.
 
-## Open unknowns
+## Open unknowns (updated 2026-12-21 with the installed Windows build)
 
-- Large-file transfer framing after `send_file`/`receive_file` JSON (chunk size, resume, per-file encryption on wire vs on disk).
-- Password-protected backup key derivation.
-- Windows client internals (InstallShield payload still packed; Mac+phone evidence is sufficient, Windows is confirmatory).
-- Exact `acc_packet_size` values negotiated in practice; seqNum wrap/retransmit timing.
+Basis: `SmartSwitchPC/` in the workdir is the installed Smart Switch PC
+4.3.24062_1 (`SmartSwitchPCVer.txt` in that folder). A byte scan of
+every exe and dll there for protocol strings found all of them in
+`SmartSwitchPC.exe` only (13.7 MB PE32 MFC binary). There is no
+`acc_packet_size`, `packet_size`, or `seqNum` text in any installed
+binary, ascii or UTF-16.
+
+Resolved or narrowed by the Windows build:
+
+- **Windows internals**: the installed payload is unpacked in
+  `SmartSwitchPC/`, so the InstallShield installer no longer blocks
+  study. Protocol code, including the SSM command dispatch, is
+  statically linked into `SmartSwitchPC.exe` (command name registry
+  pushes `send_file` at VA 0x630C7D, `receive_file` compare at
+  0x60E9E1). The `External/` dlls are Outlook/MAPI components
+  (Redemption, Msfdb) unrelated to the phone protocol. The
+  `pc_info.BigFolderMax` value is hard-coded 25000 (`mov $0x61a8` at
+  0x60D7B7 in the launch_ssm builder), matching what we send. Job
+  strings confirm the stock flow we replicated:
+  `SFolderTransferToPCJob` driving `GetBigFolderMax`,
+  `BigFolderMax.json`, `MakeMediaList`, `Media_List.json` signals
+  under `SmartSwitch/OtgBackupTemp`.
+- **Large-file framing**: the Windows `receive_file` handler builds a
+  `{path}` JSON request, then writes received content to a local file
+  opened with CreateFile GENERIC_WRITE and CREATE_ALWAYS in a
+  WriteFile loop (0x60EA80+). `send_file` and `receive_file` JSON are
+  the small manifest channel (DeviceInfo.json, Media_List.json,
+  BigFolderMax.json). Bulk media moves as staged folders under
+  OtgBackupTemp downloaded over plain MTP GetObject, which is the
+  live-verified path Switchback uses. Encryption direction is also
+  settled by live tests: staged backup files decrypt with the
+  session dummy key, so the phone encrypts when staging for backup,
+  and restore uploads plaintext into staging which the stock phone
+  accepts. Imported helpers `SUtil.MakeLargeFile` and
+  `UncompressLargeFileToFolder` (single callers near 0x707DFD) split
+  and join large files on disk for the .sbu container path. The exact
+  vendor-channel chunk buffer size inside the PC receive helper
+  (function at 0x5F5690) is not yet isolated. The header tot/cur/off
+  framing for wrapped JSON already implemented in vendor.rs stands.
+- **acc_packet_size**: absent from the Windows binary because the
+  Windows client does not use the AOA AccessoryPacket layer at all
+  (MTP plus vendor 9501 only, as live-verified). Phone defaults are
+  confirmed in jadx: `v7/v.java` field `f = 32767` and `v7/r.java`
+  field `f17150c = 32767`, and the peer value is parsed from the
+  negotiation JSON (`optInt("acc_packet_size")` at `t0/d.java:162`),
+  so the negotiated value is a peer-supplied int with phone default
+  32767 and receiver buffer 307272 from earlier Mac/phone evidence.
+  The exact Mac-sent value still needs a Mac capture.
+- **Password-protected backups**: the feature is real in the Windows
+  build. UI strings include MSG_PasswordDesc, MSG_EnterPassword2,
+  MNU_Password, and password backup and restore guide messages. The
+  backup header field names appear in order `password`, `superKey`,
+  `zipType` (UTF-16 at file offset 0x9DF560), serialized at code
+  references 0x6EF5D1 (password) and 0x6EF600 (superKey), parsed at
+  0x705F3D and 0x705F8A. Crypto helpers are imported SUtil functions
+  (GetHashValue, EncryptionString, EncryptFileW, DecryptFileW). The
+  single GetHashValue caller (0x5A54A0) builds log dump file names
+  (`pcsw#%s#Unknowned#Kies4#%s#%s#%s.txt`), not password hashing, so
+  that lead is closed. EncryptionString callers sampled pass an
+  empty string constant (VA 0xDBFA34) as a key argument, which reads
+  as string obfuscation rather than backup password derivation.
+
+Still open:
+
+- Password to payload key derivation: which hash, what salt or
+  superKey transform, iteration count if any. Next step is tracing
+  the EncryptFileW callers at 0x70EC8D and 0x710308 back to where
+  the HeaderData superKey field is set.
+- seqNum wrap and retransmit timing in the AOA layer. The Windows
+  binary has no AOA layer to consult, and the phone sender class has
+  not been located by constant search yet.
+- Mac-sent acc_packet_size exact value from a Mac capture.
+- Vendor channel chunk buffer size in the Windows receive helper.
 
 ## Tools / hygiene
 
