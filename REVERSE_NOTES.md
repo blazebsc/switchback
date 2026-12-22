@@ -667,20 +667,47 @@ Resolved or narrowed by the Windows build:
   backup header field names appear in order `password`, `superKey`,
   `zipType` (UTF-16 at file offset 0x9DF560), serialized at code
   references 0x6EF5D1 (password) and 0x6EF600 (superKey), parsed at
-  0x705F3D and 0x705F8A. Crypto helpers are imported SUtil functions
-  (GetHashValue, EncryptionString, EncryptFileW, DecryptFileW). The
+  0x705F3D and 0x705F8A. HeaderData layout from the tiny getters:
+  password CString at struct offset +4 (getter 0x8BFF50 adds 4),
+  superKey CString at offset +8 (getter 0x429680 adds 8), zipType
+  next. Crypto helpers are imported SUtil functions implemented in
+  `SCommon.dll` (statically linked CryptoPP, AES sbox present): the
   single GetHashValue caller (0x5A54A0) builds log dump file names
   (`pcsw#%s#Unknowned#Kies4#%s#%s#%s.txt`), not password hashing, so
-  that lead is closed. EncryptionString callers sampled pass an
-  empty string constant (VA 0xDBFA34) as a key argument, which reads
-  as string obfuscation rather than backup password derivation.
+  that lead is closed. GetHashValue itself is plain MD5 hex (standard
+  IV constants 0x67452301/0xEFCDAB89/0x98BADCFE/0x10325476 at
+  0x10017CD9, %02x expansion). EncryptionString (SCommon 0x1001D8A0)
+  is Rijndael encrypt of the input string to hex, key schedule from
+  its const char* key argument. Its four exe callers pass an empty
+  string constant (VA 0xDBFA34) as a key argument in the sampled
+  sites, which reads as config string obfuscation, not backup
+  password derivation. The file crypto is now fully traced:
+  `SUtil::EncryptFileW` and `DecryptFileW` (SCommon 0x1001E690 and
+  0x1001DFE0, REA decompiles) convert the key CStringW to an ANSI
+  string, run CryptoPP SHA256 over it into a 16-byte ArraySink, so
+  payload key is SHA256(keystring)[:16]. Encrypt generates a 16-byte
+  IV with a loop calling srand(time64) then rand() per byte (same
+  seed per iteration, so IV bytes repeat within one second), writes
+  the IV as the file prefix, then AES-CBC encrypts in 0x1000 chunks
+  with a padding flush at the end. DecryptFileW mirrors this with
+  the CBC decryptor setup at 0x10021200. This matches the known
+  non-password chain when the key string is the session dummy hex.
+  EncryptFileW has two exe callers (0x70EC8D, 0x710308). The second
+  passes a job struct CString at frame offset +0x100 as the key arg
+  and a path CString at +0xEC, so the key string flows
+  HeaderData.superKey into the job struct, but the assignment into
+  that field (and what string superKey holds: password itself,
+  SHA256 hex of it, or an EncryptionString output) is not yet
+  located. The job key field has only the one lea reference in that
+  function, so it is filled through a pointer set earlier.
 
 Still open:
 
-- Password to payload key derivation: which hash, what salt or
-  superKey transform, iteration count if any. Next step is tracing
-  the EncryptFileW callers at 0x70EC8D and 0x710308 back to where
-  the HeaderData superKey field is set.
+- Password to payload key derivation: file layer is solved (payload
+  key is SHA256(keystring ANSI)[:16], IV prefix, AES-CBC), but what
+  string lands in HeaderData.superKey is not yet found. Next step is
+  finding the assignment into the job struct key field used at
+  0x710308, or the UI handler behind MSG_EnterPassword2.
 - seqNum wrap and retransmit timing in the AOA layer. The Windows
   binary has no AOA layer to consult, and the phone sender class has
   not been located by constant search yet.
