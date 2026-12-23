@@ -699,15 +699,29 @@ Resolved or narrowed by the Windows build:
   that field (and what string superKey holds: password itself,
   SHA256 hex of it, or an EncryptionString output) is not yet
   located. The job key field has only the one lea reference in that
-  function, so it is filled through a pointer set earlier.
+  function, so it is filled through a pointer set earlier. One
+  consumer is located: the function around 0x881C2E reads both
+  fields (password getter at 0x881C2E, superKey getter at 0x881C50,
+  34 bytes apart). If superKey is empty it copies the password temp
+  directly into the derived key destination at 0x881D1A. If a flag
+  at object +0x2FC is zero it first runs the superKey value through
+  a helper at 0x402870 with a single-space string argument, which
+  reads as CString space stripping. Otherwise it copies the
+  processed superKey. So superKey most likely stores a pre-derived
+  key string (possibly the password with spaces removed, or a hash
+  hex computed at backup creation), and EncryptFileW then SHA256s
+  whatever string it receives. Who writes the superKey field at
+  backup creation is still not located.
 
 Still open:
 
 - Password to payload key derivation: file layer is solved (payload
-  key is SHA256(keystring ANSI)[:16], IV prefix, AES-CBC), but what
-  string lands in HeaderData.superKey is not yet found. Next step is
-  finding the assignment into the job struct key field used at
-  0x710308, or the UI handler behind MSG_EnterPassword2.
+  key is SHA256(keystring ANSI)[:16], IV prefix, AES-CBC), and the
+  consumer at 0x881C2E falls back to the password string itself when
+  superKey is empty. Still open: who writes HeaderData.superKey at
+  backup creation, and whether it holds a hash hex or a space
+  stripped password. Next step is finding writes to the +8 field on
+  a HeaderData object in the 0x56/0x59/0x88 getter clusters.
 - seqNum wrap and retransmit timing in the AOA layer. The Windows
   binary has no AOA layer to consult, and the phone sender class has
   not been located by constant search yet.
