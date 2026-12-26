@@ -722,6 +722,14 @@ Still open:
   backup creation, and whether it holds a hash hex or a space
   stripped password. Next step is finding writes to the +8 field on
   a HeaderData object in the 0x56/0x59/0x88 getter clusters.
+  Follow-up: both getters are int3 isolated with no neighbouring
+  setter functions. The 0x59 cluster reads superKey into JSON and log
+  builders (values pass through helper 0x48ADB0 then a CString
+  assign), and the 0x56 cluster builds JSON objects with a lea +8
+  member insertion, so those clusters are serialization and dump
+  paths, not the creator. The writer is most likely a direct CString
+  assignment on the field inside the backup creation job once the
+  HeaderData object pointer is known.
 - seqNum wrap and retransmit timing in the AOA layer. The Windows
   binary has no AOA layer to consult, and the phone sender class has
   not been located by constant search yet.
