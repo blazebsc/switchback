@@ -1,6 +1,6 @@
 use switchback::backup::{derive_key, generate_dummy};
 use switchback::mtp::MtpClient;
-use switchback::session_api::{backup_inner, fetch_item_categories, mtp_probe_inner, mtp_send_probe_inner, restore_inner, stock_init, vendor_probe_inner};
+use switchback::session_api::{backup_inner, fetch_item_categories, list_device_folder, mtp_probe_inner, mtp_send_probe_inner, pull_device_file, restore_inner, stock_init, vendor_probe_inner};
 use switchback::session::ReliableSession;
 use switchback::ssm::SsmClient;
 use switchback::transport;
@@ -20,6 +20,9 @@ fn usage() {
     eprintln!("  backup [--out DIR] [--categories A,B]  full backup to encrypted folder");
     eprintln!("  restore [--execute] [--categories A,B] <dir>  restore (dry-run default)");
     eprintln!("  categories  list backup categories and sizes from the phone");
+    eprintln!("  ls [path]  list a folder on the phone");
+    eprintln!("  pull <remote/path> <dest>  download one file from the phone");
+    eprintln!("  pull-backup <backup_dir> <category/file> <dest>  decrypt one backed-up file");
 }
 
 fn main() {
@@ -79,6 +82,24 @@ fn main() {
         Some("categories") => {
             if let Err(e) = categories_cmd() {
                 eprintln!("categories failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        Some("ls") => {
+            if let Err(e) = ls_cmd(&args[2..]) {
+                eprintln!("ls failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        Some("pull") => {
+            if let Err(e) = pull_cmd(&args[2..]) {
+                eprintln!("pull failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        Some("pull-backup") => {
+            if let Err(e) = pull_backup_cmd(&args[2..]) {
+                eprintln!("pull-backup failed: {e}");
                 std::process::exit(1);
             }
         }
@@ -254,6 +275,64 @@ fn categories_cmd() -> Result<()> {
         let _ = client.close();
     }
     result
+}
+
+fn ls_cmd(args: &[String]) -> Result<()> {
+    let path: Vec<String> = args
+        .first()
+        .map(|s| s.split('/').filter(|c| !c.is_empty()).map(|c| c.to_string()).collect())
+        .unwrap_or_default();
+    let transport = transport::open_mtp_phone()?;
+    let mut client = MtpClient::new(transport);
+    let result = (|| -> Result<()> {
+        let entries = list_device_folder(&mut client, &path, &mut |m: String| println!("{m}"))?;
+        for e in &entries {
+            if e.is_folder {
+                println!("{}/", e.name);
+            } else {
+                println!("{}\t{}", e.size, e.name);
+            }
+        }
+        Ok(())
+    })();
+    if std::env::var_os("SWITCHBACK_NO_CLOSE").is_none() {
+        let _ = client.close();
+    }
+    result
+}
+
+fn pull_cmd(args: &[String]) -> Result<()> {
+    if args.len() != 2 {
+        return Err("usage: pull <remote/path> <dest>".into());
+    }
+    let comps: Vec<String> = args[0].split('/').filter(|c| !c.is_empty()).map(|c| c.to_string()).collect();
+    let (name, parent) = comps.split_last().ok_or("empty remote path")?;
+    let dest = std::path::PathBuf::from(&args[1]);
+    let transport = transport::open_mtp_phone()?;
+    let mut client = MtpClient::new(transport);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let result = pull_device_file(&mut client, parent, name, &dest, &mut |m: String| println!("{m}"), &mut |_| {}, &cancel);
+    if std::env::var_os("SWITCHBACK_NO_CLOSE").is_none() {
+        let _ = client.close();
+    }
+    result
+}
+
+fn pull_backup_cmd(args: &[String]) -> Result<()> {
+    if args.len() != 3 {
+        return Err("usage: pull-backup <backup_dir> <category/file> <dest>".into());
+    }
+    let backup_dir = std::path::PathBuf::from(&args[0]);
+    let summary = switchback::backup::load_backup(&backup_dir)?;
+    let src = backup_dir.join(&args[1]);
+    let bytes = switchback::backup::decrypt_backup_file(&src, &summary.key)?;
+    let dest = std::path::PathBuf::from(&args[2]);
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&dest, &bytes)?;
+    println!("pulled {} ({} bytes) to {}", src.display(), bytes.len(), dest.display());
+    Ok(())
 }
 
 fn vendor_probe() -> Result<()> {

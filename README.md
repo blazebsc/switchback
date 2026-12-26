@@ -46,6 +46,9 @@ switchback backup --out ~/backups/phone1
 switchback backup --categories ALARM,CONTACT --out ~/backups/alarms
 switchback restore ~/backups/phone1            # dry run, decrypts and validates
 switchback restore --execute ~/backups/phone1  # restore to the connected phone
+switchback ls Pictures                         # browse folders on the phone
+switchback pull Pictures/photo.jpg ~/photo.jpg # download one file from the phone
+switchback pull-backup ~/backups/phone1 PHOTO/IMG_0001.jpg ~/IMG_0001.jpg
 ```
 
 ## How it works
