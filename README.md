@@ -21,7 +21,7 @@ Prebuilt binaries are on the [GitHub Releases](https://github.com/blazebsc/switc
 The Windows CLI cross-builds with `cargo build --release --target x86_64-pc-windows-gnu`. The Windows GUI needs the GPUI D3D11 HLSL shaders compiled to `.cso` files. Precompiled copies live in `shaders/` (16 files, 8 shader modules, `vs_4_1` and `ps_4_1`), so the GUI cross-build works out of the box:
 
 ```sh
-GPUI_SHADERS_DIR=shaders cargo +nightly build --release --target x86_64-pc-windows-gnu --features gui
+GPUI_SHADERS_DIR="$PWD/shaders" cargo +nightly build --release --target x86_64-pc-windows-gnu --features gui
 ```
 
 To regenerate `shaders/`, compile `shaders.hlsl` from `gpui_renderer_d3d11` with `fxc.exe` (it runs under Wine on Linux) for entry points `<module>_vertex` and `<module>_fragment`, output name `<module>_vs.cso` and `<module>_ps.cso`.

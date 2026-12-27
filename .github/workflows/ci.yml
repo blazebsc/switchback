@@ -69,7 +69,7 @@ jobs:
           targets: x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
-      - run: GPUI_SHADERS_DIR=shaders cargo +nightly build --release --locked --target x86_64-pc-windows-gnu --features gui
+      - run: GPUI_SHADERS_DIR=${{ github.workspace }}/shaders cargo +nightly build --release --locked --target x86_64-pc-windows-gnu --features gui
       - uses: actions/upload-artifact@v4
         with:
           name: switchback-windows-x86_64-gui
