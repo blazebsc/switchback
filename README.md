@@ -14,7 +14,13 @@ Alpha. Backup and restore are live-verified on a Galaxy S23 (SM-S911B), includin
 
 ## Downloads
 
-Prebuilt binaries are on the [GitHub Releases](https://github.com/blazebsc/switchback/releases) page, with SHA-256 checksums in `checksums.txt`.
+Prebuilt binaries are on the [GitHub Releases](https://github.com/blazebsc/switchback/releases) page, with SHA-256 checksums in `checksums.txt`. Each release is built by CI and includes:
+
+- `switchback-linux-x86_64-cli`: Linux CLI, stable Rust.
+- `switchback-linux-x86_64-gui`: Linux GUI with both CLI and GUI.
+- `switchback-macos-arm64-gui`: macOS (Apple Silicon) GUI with both CLI and GUI.
+- `switchback-windows-x86_64-cli.exe`: Windows CLI.
+- `switchback-windows-x86_64-gui.exe`: Windows GUI with both CLI and GUI (double-click to launch).
 
 ## Windows cross-build from Linux
 
