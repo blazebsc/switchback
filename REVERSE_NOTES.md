@@ -654,13 +654,21 @@ Resolved or narrowed by the Windows build:
   framing for wrapped JSON already implemented in vendor.rs stands.
 - **acc_packet_size**: absent from the Windows binary because the
   Windows client does not use the AOA AccessoryPacket layer at all
-  (MTP plus vendor 9501 only, as live-verified). Phone defaults are
-  confirmed in jadx: `v7/v.java` field `f = 32767` and `v7/r.java`
-  field `f17150c = 32767`, and the peer value is parsed from the
-  negotiation JSON (`optInt("acc_packet_size")` at `t0/d.java:162`),
-  so the negotiated value is a peer-supplied int with phone default
-  32767 and receiver buffer 307272 from earlier Mac/phone evidence.
-  The exact Mac-sent value still needs a Mac capture.
+  (MTP plus vendor 9501 only, as live-verified). Phone side resolved
+  from jadx (no phone needed): negotiation JSON field is parsed at
+  `t0/d.java:162`; when the peer value is 0 or missing the phone
+  uses its own `d()` value. In `v7/j.java` (AccessoryHostManager) and
+  `v7/f.java` (device manager) the received value becomes
+  `f17150c`; sender max = `min(f17150c, d())` via `v7/r.java.a()`.
+  `d()` comes from `q8/a.java` case 4: SDK < 28 gives 16383; else if
+  the 32K buffer flag is on gives 32767; else PC connection gives
+  491518 and non-PC gives 153636. The phone's own negotiation default
+  in `v7/v.java` is `f = 32767`. Receiver fixed buffer is
+  `byte[307272]` (`w7/j.java`). AOA read errors with EINVAL at
+  > 16383 bytes lower the read length to 16383 and retry once
+  (`w7/j.java.H`). Remaining unknown is only the exact value the Mac
+  host sends in its negotiation JSON. The "negotiated size" is the
+  peer value clamped by the phone's own `d()`.
 - **Password-protected backups**: the feature is real in the Windows
   build. UI strings include MSG_PasswordDesc, MSG_EnterPassword2,
   MNU_Password, and password backup and restore guide messages. The
@@ -730,11 +738,82 @@ Still open:
   paths, not the creator. The writer is most likely a direct CString
   assignment on the field inside the backup creation job once the
   HeaderData object pointer is known.
-- seqNum wrap and retransmit timing in the AOA layer. The Windows
-  binary has no AOA layer to consult, and the phone sender class has
-  not been located by constant search yet.
-- Mac-sent acc_packet_size exact value from a Mac capture.
+- Mac-sent acc_packet_size exact value from a Mac capture (phone side
+  is fully mapped, see acc_packet_size above).
 - Vendor channel chunk buffer size in the Windows receive helper.
+- Password superKey writer (see above).
+
+## AOA AccessoryPacket layer from the phone decompile (2026-12-27)
+
+All from jadx of easyMover 3.7.75.2, cross-checked against the
+protocol already in packet.rs. Classes: `t0/d.java` builds frames,
+`w7/n.java` is the base sender, `w7/d.java` the host sender,
+`w7/b.java` the device sender, `w7/j.java` the base receiver,
+`w7/a.java` device receiver, `w7/c.java` host receiver, `m` the
+retransmit map, `k` a queued packet, `n.i` queue selection, `v7.h`
+plus `connectivity/otg/c0.java` the handler timers, `j8/a0.g(int)`
+the timer actions.
+
+Frame layout confirmed by `t0/d.I`: startTag 0xFBFC (-1028), type at
++2 (1 DATA, 2 ACK, 4 NAK), seqNum 32-bit BE at +4, totalSize BE at
++8 = 18 + len (+2 if padded), hasPadding at +12, reserved at +14,
+payload at +16, endTag 0xFDFA (-518) right after payload, pad tag
+0xFEDD (-291) when padded. Padding applies when (18 + len) % 512 ==
+0. A 1-byte dummy payload is used for ACK/NAK frames
+(`t0/d.I(new byte[1], seq, (short) type)`).
+
+seqNum rules: single `AtomicInteger` (`v7/y.f17164a`) shared by
+sender. `w7/d.x()` and `w7/b.x()` do incrementAndGet(); if result >=
+Integer.MAX_VALUE it resets to 1. So sequence starts at 1, wraps to
+1 at 2^31 (not 2^32). The writer is `w7/n.u()`: writes the seq as
+BE int at offset +4. Receiver maintains last valid seq in
+`w7/j.f17898q.a`; `A()` returns last+1 or 1 when last >= MAX. An
+incoming invalid or out-of-order packet triggers NAK.
+
+Retransmit timing (phone receiver): `N(seq)` sends NAK:
+- if same seq as previous NAK and elapsed < 100 ms, skip send, then
+  schedule delayed handler msg 2 after 500 ms (last NAK resend).
+- otherwise update last NAK seq/time, send NAK immediately and
+  schedule nothing else; handler msg 2 calls `j8/a0.g(2)` which
+  resends NAK with current `A()`.
+- valid full packet (`w7/j.t`): last seq updated; if not PC
+  connection, schedules handler msg 1 after 500 ms to send last ACK
+  (`j8/a0.g(1)` sends ACK for current last seq when state is
+  transferring; skipped on PC connection).
+- ACK received (`w7/j.u`): clears sender cache up to ack seq
+  (`w(seq)`), then schedules handler msg 1 with arg1=ackSeq after
+  600 ms. Handler calls `F(seq+1)` (or `F(1)` when seq == MAX) to
+  resend every cached packet from that seq upward. This is the ACK
+  timeout path: 600 ms after the last ACK, missing packets get
+  resent.
+- NAK received (`w7/j.u`): `w(seq <= 1 ? MAX : seq-1)` prunes cache,
+  then `F(seq)` resends from seq upward.
+- `F(seq)` loop in `w7/a.F` / `w7/c.F`: look up cached packet in
+  sender map `n.k`; `k.a()` increments delivery counter (starts at 1,
+  fails when <= 0), then `n.C(k)` enqueues on resend queue; loop
+  advances seq+1 (wrap MAX→1) while packets exist.
+- send-side low level retry (`w7/d.G`): up to 10 attempts, sleep
+  (attempt * 5) ms between attempts (5,10,...,50 ms), then IOException
+  "sent fail". A zero-length packet is sent when total sent %
+  endpoint max packet size == 0 to terminate a transfer.
+- write timeout (`w7/n.H`): future.get with timeout in seconds from
+  `q8/a` case 10: 600 if `n.i` else 300 when `f0.p0()` or 180
+  otherwise. `w7/n.i` is false by default (queue/capacity mode).
+- resend queue backlog: `J()` waits in 10 ms steps while the
+  indexed send queue is full.
+
+Sequence gap rule (`w7/j.s`): expected = A(). If seq >= expected:
+duplicates are seq < expected (return true, drop). A gap where
+incoming seq >= expected + 5000 logs "impossible to recover status"
+and reports OUT_OF_SEQUENCE disconnect. Otherwise sends NAK.
+
+Packet size rules: see acc_packet_size above. The phone's own
+sender max size is min(negotiated peer value, d()).
+
+Still unknown for this layer: whether the Mac host uses the same
+values (needs a Mac capture); our Rust packet.rs treats negotiated
+size as u32 and chunks accordingly, which matches the phone
+receiver's expectations (`a()` clamp is phone-side).
 
 - **Transport root cause fix (2026-12-27)**: phone was enumerating as
   `04e8:6860` with `bNumInterfaces=1` and only an ADB interface
