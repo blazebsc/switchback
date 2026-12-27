@@ -1,0 +1,98 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux-cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switchback-linux-x86_64-cli
+          path: target/release/switchback
+
+  linux-gui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+      - run: cargo +nightly build --release --locked --features gui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switchback-linux-x86_64-gui
+          path: target/release/switchback
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo +nightly build --release --locked --features gui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switchback-macos-arm64-gui
+          path: target/release/switchback
+
+  windows-cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - run: cargo build --release --locked --target x86_64-pc-windows-gnu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switchback-windows-x86_64-cli.exe
+          path: target/x86_64-pc-windows-gnu/release/switchback.exe
+
+  windows-gui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - run: GPUI_SHADERS_DIR=${{ github.workspace }}/shaders cargo +nightly build --release --locked --target x86_64-pc-windows-gnu --features gui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switchback-windows-x86_64-gui.exe
+          path: target/x86_64-pc-windows-gnu/release/switchback.exe
+
+  publish:
+    needs: [linux-cli, linux-gui, macos, windows-cli, windows-gui]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+      - name: Collect binaries and checksums
+        run: |
+          mkdir -p release
+          for d in assets/*/; do
+            name=$(basename "$d")
+            f=$(find "$d" -type f | head -1)
+            cp "$f" "release/$name"
+          done
+          (cd release && sha256sum * > checksums.txt && cat checksums.txt)
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --title "Switchback $GITHUB_REF_NAME" --generate-notes
