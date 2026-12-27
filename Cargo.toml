@@ -1,6 +1,6 @@
 [package]
 name = "switchback"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Clean-room open-source replacement for Samsung Smart Switch (Linux first)"
 license = "GPL-3.0-or-later"
