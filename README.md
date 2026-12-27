@@ -4,6 +4,8 @@ Switchback is a clean-room, open-source desktop client that backs up and restore
 
 The phone app is the privileged endpoint. That is what lets Switchback reach the same deep settings categories the official app reaches, on a stock, unrooted phone.
 
+![Switchback desktop app](docs/screenshot.png)
+
 ## Status
 
 Alpha. Backup and restore are live-verified on a Galaxy S23 (SM-S911B), including selective category backup, full backup, and restore to the phone with install of restored apps. Linux GUI and CLI and Windows CLI and GUI all build. Runtime driver binding on real Windows and macOS builds are still untested.
