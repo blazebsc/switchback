@@ -120,6 +120,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn next_seq_wraps_at_i32_max_to_one() {
+        assert_eq!(next_seq(1), 2);
+        assert_eq!(next_seq(i32::MAX as u32 - 1), i32::MAX as u32);
+        assert_eq!(next_seq(i32::MAX as u32), 1);
+        assert_eq!(next_seq(0), 1);
+    }
+
+    #[test]
     fn roundtrip() {
         let pkt = build_packet(b"hello", TYPE_DATA, 7);
         let p = parse_packet(&pkt).unwrap();

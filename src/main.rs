@@ -23,6 +23,8 @@ fn usage() {
     eprintln!("  ls [path]  list a folder on the phone");
     eprintln!("  pull <remote/path> <dest>  download one file from the phone");
     eprintln!("  pull-backup <backup_dir> <category/file> <dest>  decrypt one backed-up file");
+    eprintln!("  gui      open the desktop app (default when built with --features gui)");
+    eprintln!("  version  print the version");
 }
 
 fn main() {
@@ -110,6 +112,7 @@ fn main() {
             #[cfg(not(feature = "gui"))]
             usage();
         }
+        Some("version") | Some("--version") | Some("-V") => println!("switchback {}", env!("CARGO_PKG_VERSION")),
         Some("help") | Some("--help") | Some("-h") => usage(),
         _ => usage(),
     }
