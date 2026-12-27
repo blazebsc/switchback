@@ -220,6 +220,7 @@ pub fn mtp_send_probe_inner(client: &mut MtpClient<crate::transport::RusbTranspo
 }
 
 
+#[allow(clippy::too_many_arguments)]
 pub fn download_folder(client: &mut MtpClient<crate::transport::RusbTransport>,
     storage_id: u32,
     parent: u32,

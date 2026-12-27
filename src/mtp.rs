@@ -1,3 +1,4 @@
+#![allow(clippy::chunks_exact_to_as_chunks)]
 //! Minimal MTP (PTP) client over a bulk transport, the retail path used by
 //! stock Smart Switch PC (File Transfer mode). Vendor-extension ops
 //! (0x95xx/0x98xx seen in captures) are added once their semantics are mapped.
@@ -456,6 +457,7 @@ impl<T: Transport> MtpClient<T> {
     }
 
     /// Send a whole object; returns the new object handle from the device.
+    #[allow(clippy::too_many_arguments)]
     pub fn send_object(
         &mut self,
         storage_id: u32,

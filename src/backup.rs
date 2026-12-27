@@ -1,3 +1,4 @@
+#![allow(clippy::chunks_exact_to_as_chunks)]
 //! Backup crypto + container (KMBase equivalent).
 //! Chain: session dummy (random hex, exchanged via share_dummy)
 //!   payload key = SHA256(dummy_hex)[..16], files = IV || AES-128-CBC(PKCS7)
@@ -51,7 +52,7 @@ pub fn encrypt_dummy_ecb(dummy_hex: &str) -> String {
     let cipher = Aes128::new(FIXED_DUMMY_ECB_KEY.into());
     let mut out = Vec::with_capacity(data.len());
     for block in data.chunks_exact(16) {
-        let mut b = aes::Block::from_slice(block).clone();
+        let mut b = *aes::Block::from_slice(block);
         cipher.encrypt_block(&mut b);
         out.extend_from_slice(&b);
     }
@@ -66,7 +67,7 @@ pub fn decrypt_dummy_ecb(hex_ciphertext: &str) -> Result<String> {
     let cipher = Aes128::new(FIXED_DUMMY_ECB_KEY.into());
     let mut out = Vec::with_capacity(ct.len());
     for block in ct.chunks_exact(16) {
-        let mut b = aes::Block::from_slice(block).clone();
+        let mut b = *aes::Block::from_slice(block);
         cipher.decrypt_block(&mut b);
         out.extend_from_slice(&b);
     }
@@ -86,7 +87,7 @@ pub fn decrypt_dummy_ecb(hex_ciphertext: &str) -> Result<String> {
 fn pkcs7_pad(data: &[u8]) -> Vec<u8> {
     let pad = 16 - (data.len() % 16);
     let mut out = data.to_vec();
-    out.extend(std::iter::repeat(pad as u8).take(pad));
+    out.extend(std::iter::repeat_n(pad as u8, pad));
     out
 }
 
@@ -107,7 +108,7 @@ pub fn encrypt_payload(data: &[u8], key: &[u8; 16]) -> Vec<u8> {
     let mut prev = iv.clone();
     let mut out = iv;
     for block in pkcs7_pad(data).chunks_exact(16) {
-        let mut b = aes::Block::from_slice(block).clone();
+        let mut b = *aes::Block::from_slice(block);
         for (x, y) in b.iter_mut().zip(prev.iter()) {
             *x ^= y;
         }
@@ -127,7 +128,7 @@ pub fn decrypt_payload(raw: &[u8], key: &[u8; 16]) -> Result<Vec<u8>> {
     let aligned = (raw.len() - 16) / 16 * 16;
     let mut out = Vec::with_capacity(aligned);
     for block in raw[16..16 + aligned].chunks_exact(16) {
-        let mut b = aes::Block::from_slice(block).clone();
+        let mut b = *aes::Block::from_slice(block);
         cipher.decrypt_block(&mut b);
         for (x, y) in b.iter_mut().zip(prev.iter()) {
             *x ^= y;

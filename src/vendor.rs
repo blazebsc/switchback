@@ -1,3 +1,4 @@
+#![allow(clippy::chunks_exact_to_as_chunks)]
 //! Samsung MTP vendor-extension channel (ops 0x9501/0x9502/0x9503).
 //!
 //! Wire format recovered from stock captures + DeviceCenter disassembly:
@@ -51,12 +52,12 @@ pub fn encrypt_chunk(plaintext: &[u8]) -> Vec<u8> {
     let mut data = plaintext.to_vec();
     data.push(0);
     let pad = 16 - (data.len() % 16);
-    data.extend(std::iter::repeat(pad as u8).take(pad));
+    data.extend(std::iter::repeat_n(pad as u8, pad));
     let cipher = Aes128::new((&key_bytes()).into());
     let mut prev = iv_bytes();
     let mut out = Vec::with_capacity(data.len());
     for block in data.chunks_exact(16) {
-        let mut b = aes::Block::from_slice(block).clone();
+        let mut b = *aes::Block::from_slice(block);
         for (x, y) in b.iter_mut().zip(prev.iter()) {
             *x ^= y;
         }
@@ -86,7 +87,7 @@ pub fn decrypt_chunk(base64_text: &[u8]) -> Result<Vec<u8>> {
     let mut prev = iv_bytes();
     let mut out = Vec::with_capacity(ct_len);
     for block in raw[..ct_len].chunks_exact(16) {
-        let mut b = aes::Block::from_slice(block).clone();
+        let mut b = *aes::Block::from_slice(block);
         cipher.decrypt_block(&mut b);
         for (x, y) in b.iter_mut().zip(prev.iter()) {
             *x ^= y;
@@ -237,9 +238,9 @@ impl<T: Transport> MtpClient<T> {
                 }
                 continue;
             }
-            if assembled_total.is_some() {
+            if let Some(total) = assembled_total {
                 assembled.push_str(&text);
-                if assembled.len() >= assembled_total.unwrap() {
+                if assembled.len() >= total {
                     if let Ok(v) = serde_json::from_str(&assembled) {
                         return Ok(v);
                     }
