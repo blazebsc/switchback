@@ -98,11 +98,12 @@ fn open_claim_endpoints_class(
             }
         }
     }
-    let chosen = candidates
-        .iter()
-        .find(|c| prefer_class == Some(c.3))
-        .or_else(|| candidates.first())
-        .ok_or("no bulk in/out endpoints found")?;
+    let chosen = match prefer_class {
+        Some(cls) => candidates.iter().find(|c| c.3 == cls).ok_or_else(|| {
+            format!("phone is connected over USB, but File Transfer (MTP) is not enabled (expected interface class 0x{cls:02x} not exposed). On the phone pull down the USB notification, choose File Transfer, then try again")
+        })?,
+        None => candidates.first().ok_or("no bulk in/out endpoints found")?,
+    };
     let (iface_no, ep_in, ep_out, _) = *chosen;
     handle.claim_interface(iface_no)?;
     Ok(RusbTransport {

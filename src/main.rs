@@ -103,21 +103,30 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Some("gui") => {
+        Some("gui") => run_gui(),
+        None => {
             #[cfg(feature = "gui")]
-            {
-                if let Err(e) = gui::run() {
-                    eprintln!("gui failed: {e}");
-                    std::process::exit(1);
-                }
-            }
+            run_gui();
             #[cfg(not(feature = "gui"))]
-            {
-                eprintln!("gui not enabled: rebuild with --features gui");
-                std::process::exit(1);
-            }
+            usage();
         }
+        Some("help") | Some("--help") | Some("-h") => usage(),
         _ => usage(),
+    }
+}
+
+fn run_gui() {
+    #[cfg(feature = "gui")]
+    {
+        if let Err(e) = gui::run() {
+            eprintln!("gui failed: {e}");
+            std::process::exit(1);
+        }
+    }
+    #[cfg(not(feature = "gui"))]
+    {
+        eprintln!("gui not enabled: rebuild with --features gui");
+        std::process::exit(1);
     }
 }
 

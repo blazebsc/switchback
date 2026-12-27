@@ -736,6 +736,27 @@ Still open:
 - Mac-sent acc_packet_size exact value from a Mac capture.
 - Vendor channel chunk buffer size in the Windows receive helper.
 
+- **Transport root cause fix (2026-12-27)**: phone was enumerating as
+  `04e8:6860` with `bNumInterfaces=1` and only an ADB interface
+  (`class 0xff, subclass 0x42, protocol 0x01`), so it was in ADB-only
+  mode, not File Transfer. `open_claim_endpoints_class` previously fell
+  back to `candidates.first()` when no class 6 interface existed, which
+  claimed the ADB interface and sent MTP OpenSession to an ADB endpoint,
+  producing a cryptic bulk I/O error. Now when `prefer_class` is
+  `Some(6)` it fails up front with a plain instruction to choose File
+  Transfer on the phone, and the GUI maps it to the File Transfer tip.
+  Verified live on the phone while in ADB mode.
+- **Windows GUI cross-build works from Linux (2026-12-27)**: GPUI's
+  `gpui_renderer_d3d11` needs 16 `.cso` files from `fxc.exe` for release
+  Windows builds. `fxc.exe` plus `d3dcompiler_47.dll` already on disk
+  (tModLoader's FXC folder) run under Wine. Set `GPUI_SHADERS_DIR` to
+  the folder of `.cso` files and build with `cargo build --release
+  --target x86_64-pc-windows-gnu --features gui` (nightly or stable
+  Rust for GPUI here is nightly because GPUI 0.3 uses nightly std
+  features). Output is a 26 MB PE32+ binary that embeds the compiled
+  shaders and includes both CLI subcommands and the GUI (`switchback gui`
+  or double-click with no args). Runtime on real Windows still untested.
+
 ## Tools / hygiene
 
 `jadx 1.5.6` → `work/jadx37/`, `apktool 3.0.3` → `work/apktool37/`, `7z`, `strings`

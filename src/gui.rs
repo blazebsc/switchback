@@ -167,7 +167,7 @@ fn friendly_hint(line: &str) -> Option<String> {
         Some("The phone did not answer in time. Unlock it and tap the Smart Switch prompt on the phone if one appears, then try again.".to_string())
     } else if l.contains("load_backup failed") {
         Some("That folder is not a Switchback backup. Pick one from the backup list above.".to_string())
-    } else if l.contains("not found") || l.contains("no such device") || l.contains("no device") {
+    } else if l.contains("not found") || l.contains("no such device") || l.contains("no device") || l.contains("file transfer") {
         Some("Phone not found. Unlock it, pull down the USB notification, choose File Transfer, then plug the cable back in.".to_string())
     } else {
         None
