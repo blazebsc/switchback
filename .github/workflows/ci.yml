@@ -14,6 +14,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
       - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switchback-linux-x86_64-cli
+          path: target/release/switchback
 
   linux-gui:
     runs-on: ubuntu-latest
@@ -23,6 +27,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
       - run: cargo +nightly build --release --locked --features gui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switchback-linux-x86_64-gui
+          path: target/release/switchback
 
   macos:
     runs-on: macos-latest
@@ -32,6 +40,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo +nightly test --locked
       - run: cargo +nightly build --release --locked --features gui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switchback-macos-gui
+          path: target/release/switchback
 
   windows-cli:
     runs-on: ubuntu-latest
@@ -43,3 +55,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
       - run: cargo build --release --locked --target x86_64-pc-windows-gnu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switchback-windows-x86_64-cli
+          path: target/x86_64-pc-windows-gnu/release/switchback.exe
+
+  windows-gui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - run: GPUI_SHADERS_DIR=shaders cargo +nightly build --release --locked --target x86_64-pc-windows-gnu --features gui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switchback-windows-x86_64-gui
+          path: target/x86_64-pc-windows-gnu/release/switchback.exe

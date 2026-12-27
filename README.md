@@ -1,5 +1,7 @@
 # Switchback
 
+[![CI](https://github.com/blazebsc/switchback/actions/workflows/ci.yml/badge.svg)](https://github.com/blazebsc/switchback/actions/workflows/ci.yml)
+
 Switchback is a clean-room, open-source desktop client that backs up and restores Samsung phones. It talks to the stock Smart Switch phone app (`com.sec.android.easyMover`) over USB, using the same MTP and Samsung vendor channel the official PC app uses. No root is needed, no ADB debugging session is needed, and no Samsung binaries are included or required.
 
 The phone app is the privileged endpoint. That is what lets Switchback reach the same deep settings categories the official app reaches, on a stock, unrooted phone.
@@ -8,7 +10,7 @@ The phone app is the privileged endpoint. That is what lets Switchback reach the
 
 ## Status
 
-Alpha. Backup and restore are live-verified on a Galaxy S23 (SM-S911B), including selective category backup, full backup, and restore to the phone with install of restored apps. Linux GUI and CLI and Windows CLI and GUI all build. Runtime driver binding on real Windows and macOS builds are still untested.
+Alpha. Backup and restore are live-verified on a Galaxy S23 (SM-S911B), including selective category backup, full backup, and restore to the phone with install of restored apps. CI builds and tests Linux CLI, Linux GUI, Windows CLI, Windows GUI (cross-compiled with precompiled D3D11 shaders), and macOS GUI. Runtime driver binding on real Windows has not been verified yet.
 
 ## Downloads
 
@@ -16,17 +18,19 @@ Prebuilt binaries are on the [GitHub Releases](https://github.com/blazebsc/switc
 
 ## Windows cross-build from Linux
 
-The Windows CLI cross-builds with `cargo build --release --target x86_64-pc-windows-gnu`. The Windows GUI needs the HLSL shaders compiled with `fxc.exe`. On Linux you can run `fxc.exe` under Wine once per shader entry point to produce the 16 `.cso` files for the 8 shader modules (`quad`, `opaque_quad`, `shadow`, `path_tile`, `underline`, `monochrome_sprite`, `subpixel_sprite`, `polychrome_sprite`), named `<module>_vs.cso` and `<module>_ps.cso` with profiles `vs_4_1` and `ps_4_1`. Then build with:
+The Windows CLI cross-builds with `cargo build --release --target x86_64-pc-windows-gnu`. The Windows GUI needs the GPUI D3D11 HLSL shaders compiled to `.cso` files. Precompiled copies live in `shaders/` (16 files, 8 shader modules, `vs_4_1` and `ps_4_1`), so the GUI cross-build works out of the box:
 
 ```sh
-GPUI_SHADERS_DIR=/path/to/cso_dir cargo build --release --target x86_64-pc-windows-gnu --features gui
+GPUI_SHADERS_DIR=shaders cargo +nightly build --release --target x86_64-pc-windows-gnu --features gui
 ```
+
+To regenerate `shaders/`, compile `shaders.hlsl` from `gpui_renderer_d3d11` with `fxc.exe` (it runs under Wine on Linux) for entry points `<module>_vertex` and `<module>_fragment`, output name `<module>_vs.cso` and `<module>_ps.cso`.
 
 ## Features
 
 - Full and selective backup into the stock-compatible encrypted layout (category folders plus `backupHistoryInfo.xml`), so backups stay readable by tools that understand the Samsung format.
 - Restore from a Switchback or stock-format backup, with a dry-run validation mode that decrypts and checks files first.
-- GUI (GPUI) with a transfer desk layout: phone section with a category checklist showing phone-reported counts and sizes, backup location, backups list with per-backup file browsing, and an activity log.
+- GUI (GPUI) with dark and light themes: phone section with a category checklist showing phone-reported counts and sizes, backup location, backups list with per-backup file browsing, and an activity log with expand, copy, and clear.
 - Phone file explorer over MTP. Browse folders on the phone and pull a single photo or video to this computer.
 - Backup browser. Open one backup, browse its files, and pull a single decrypted file out without restoring everything.
 - Verify all files in a backup, with per-file progress.
