@@ -56,6 +56,17 @@ cargo +nightly build --release --features gui
 
 The libusb dependency is vendored through rusb, so no system USB libraries are needed at build time. The GUI talks to your normal desktop session (Wayland or X11 on Linux).
 
+## Windows driver note
+
+On Linux, libusb talks to the phone's MTP interface directly and no driver changes are needed. On Windows, the phone is normally bound to Samsung's `dg_ssudbus` / Microsoft's WPD MTP driver, which libusb cannot use. Switchback on Windows needs the WinUSB driver bound to the phone's `SAMSUNG_Android` composite device:
+
+1. Connect the phone and choose File Transfer mode.
+2. Run Zadig as administrator, enable Options > List All Devices, select `SAMSUNG_Android`, pick `WinUSB` and press Replace Driver.
+3. Replug the phone and choose File Transfer mode again.
+4. Run `switchback.exe` for the GUI or `switchback.exe <command>` for the CLI.
+
+While WinUSB is bound to the composite device, Windows' own MTP/WPD view of the phone is replaced (it shows as a `USBDevice`). To go back to Windows MTP/ADB, uninstall the device in Device Manager or revert the driver with Zadig and replug the phone.
+
 ## Usage
 
 1. Connect the phone by USB cable.
