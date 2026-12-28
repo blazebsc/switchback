@@ -852,6 +852,41 @@ receiver's expectations (`a()` clamp is phone-side).
   shaders and includes both CLI subcommands and the GUI (`switchback gui`
   or double-click with no args). Runtime on real Windows still untested.
 
+
+## Windows runtime verified in WinBoat (2026-12-28)
+
+The Windows 10 guest in the existing WinBoat container was used with the
+phone passed through via `/dev/bus/usb` (USB 04e8:6860). Stock Windows
+bound the composite device to Samsung's `dg_ssudbus` driver, with child
+functions WPD "S67" (MTP), ADB Interface, and Modem. In that state
+Switchback.exe devices listed the phone, and MTP opens failed with I/O
+Error because libusb could not use the WPD-owned interface.
+
+Zadig 2.9.788 (run elevated in the guest) was used with Options > List
+All Devices, device SAMSUNG_Android, target driver WinUSB
+(v6.1.7600.16385), and Replace Driver. After the install the phone
+re-enumerated and the host/VM USB passthrough dropped it until a cable
+replug; after replug Windows PnP showed a single `USBDevice`
+`SAMSUNG_Android` under `USB\VID_04E8&PID_6860`. Note that replacing
+the composite parent driver removes the WPD/ADB child functions while
+WinUSB is bound; revert from Device Manager or Zadig for normal MTP use.
+
+Verified in the Windows guest with the released v0.1.1 GUI exe:
+- `switchback.exe devices` listed `04e8:6860 SAMSUNG_Android`.
+- `switchback.exe mtp` read Internal storage, model SM-S911B, vendor
+  ops set, 117 root objects, and downloaded the 14,608-byte s14.xml
+  sample with matching SHA-256.
+- `switchback.exe ls` listed storage root; `pull Slay.txt` downloaded
+  656 bytes with SHA-256 matching the host pull.
+- `switchback.exe gui` rendered the GPUI window on the FreeRDP desktop
+  showing SAMSUNG_Android connected Idle.
+
+Polish from this test: the Windows GUI build is now built with the
+`windows` subsystem (`#![cfg_attr(all(windows, feature = "gui"),
+windows_subsystem = "windows")]`) so no console window appears behind
+the GUI on Windows; the separate Windows CLI exe remains console
+subsystem for terminal use.
+
 ## Tools / hygiene
 
 `jadx 1.5.6` → `work/jadx37/`, `apktool 3.0.3` → `work/apktool37/`, `7z`, `strings`

@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, feature = "gui"), windows_subsystem = "windows")]
+
 use switchback::backup::{derive_key, generate_dummy};
 use switchback::mtp::MtpClient;
 use switchback::session_api::{backup_inner, fetch_item_categories, list_device_folder, mtp_probe_inner, mtp_send_probe_inner, pull_device_file, restore_inner, stock_init, vendor_probe_inner};
