@@ -738,6 +738,22 @@ Still open:
   paths, not the creator. The writer is most likely a direct CString
   assignment on the field inside the backup creation job once the
   HeaderData object pointer is known.
+
+- **REA retry on SmartSwitchPC.exe (2026-12-28)**: REA's Ghidra provider
+  timed out at 330 s importing the 13.7 MB exe. Raising the startup
+  deadline in `rea-agents/dist/ghidra/GhidraDefaults.js` (330_000 ->
+  1_500_000) let `rea decompile ... 0x705e36` finish in about 13
+  minutes. Result: function 0x705E30 is the HeaderData XML builder.
+  It creates a Kies.Common.Data / Kies4 document, and for each field
+  name `version`, `password`, `superKey`, `zipType` creates a child
+  node and appends it (calls 0x83FE30 node alloc, 0x8BFD20, 0x840DD0
+  append, then 0x8418C0 / 0x841A00 finalize with the output path from
+  param_1). That confirms HeaderData fields serialize in this order
+  and that `superKey` is a stored string field, not computed during
+  XML output. The assignment that fills superKey before this builder
+  is still not located; decompiling each helper costs a full reimport
+  because REA's snapshot file does not keep the Ghidra program.
+
 - Mac-sent acc_packet_size exact value from a Mac capture (phone side
   is fully mapped, see acc_packet_size above).
 - Vendor channel chunk buffer size in the Windows receive helper.
