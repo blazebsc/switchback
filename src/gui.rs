@@ -1415,6 +1415,7 @@ impl GuiApp {
                     &summary,
                     &categories,
                     pin,
+                    false,
                     &mut |m: String| {
                         let _ = tx_log.send(GuiMsg::Log(m));
                     },

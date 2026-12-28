@@ -20,7 +20,7 @@ fn usage() {
     eprintln!("  vendor   vendor-ext session: control + encrypted check_version");
     eprintln!("  mtp-vendor send check_version over the 9501/9502 channel");
     eprintln!("  backup [--out DIR] [--categories A,B] [--password PIN]  full backup to encrypted folder");
-    eprintln!("  restore [--execute] [--categories A,B] [--password PIN] <dir>  restore (dry-run default)");
+    eprintln!("  restore [--execute] [--categories A,B] [--password PIN] [--phone-decrypt] <dir>  restore (dry-run default)");
     eprintln!("  categories  list backup categories and sizes from the phone");
     eprintln!("  ls [path]  list a folder on the phone");
     eprintln!("  pull <remote/path> <dest>  download one file from the phone");
@@ -231,10 +231,12 @@ fn restore_cmd(args: &[String]) -> Result<()> {
     let mut categories: Vec<String> = Vec::new();
     let mut backup_dir: Option<String> = None;
     let mut password: Option<String> = None;
+    let mut phone_decrypt = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--execute" => execute = true,
+            "--phone-decrypt" => phone_decrypt = true,
             "--categories" if i + 1 < args.len() => {
                 categories = args[i + 1].split(',').map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty()).collect();
                 i += 1;
@@ -248,7 +250,7 @@ fn restore_cmd(args: &[String]) -> Result<()> {
         }
         i += 1;
     }
-    let backup_dir = std::path::PathBuf::from(backup_dir.ok_or("usage: restore [--execute] [--categories A,B] [--password PIN] <backup_dir>")?);
+    let backup_dir = std::path::PathBuf::from(backup_dir.ok_or("usage: restore [--execute] [--categories A,B] [--password PIN] [--phone-decrypt] <backup_dir>")?);
     let summary = switchback::backup::load_backup(&backup_dir)?;
     if summary.encrypted {
         let pin = password
@@ -285,7 +287,7 @@ fn restore_cmd(args: &[String]) -> Result<()> {
     let transport = transport::open_mtp_phone()?;
     let mut client = MtpClient::new(transport);
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let result = restore_inner(&mut client, &backup_dir, &summary, &categories, password.as_deref(), &mut |m: String| println!("{m}"), &mut |_| {}, &cancel);
+    let result = restore_inner(&mut client, &backup_dir, &summary, &categories, password.as_deref(), phone_decrypt, &mut |m: String| println!("{m}"), &mut |_| {}, &cancel);
     if std::env::var_os("SWITCHBACK_NO_CLOSE").is_none() {
         let _ = client.close();
     }

@@ -36,7 +36,7 @@ To regenerate `shaders/`, compile `shaders.hlsl` from `gpui_renderer_d3d11` with
 
 - Full and selective backup into the stock-compatible encrypted layout (category folders plus `backupHistoryInfo.xml`), so backups stay readable by tools that understand the Samsung format.
 - Restore from a Switchback or stock-format backup, with a dry-run validation mode that decrypts and checks files first.
-- Password-protected backups using the stock Smart Switch "Encrypt backup data" format: PBKDF2-HMAC-SHA1 PIN key derivation, level-3 AES-256-CBC payloads with per-file salts, and an encrypted `Manifest.exml` authenticator. Enter the same 4 to 16 digit PIN on the phone when prompted. Encrypted backups are marked in the app and need the PIN for verify, pull, and restore.
+- Password-protected backups using the stock Smart Switch "Encrypt backup data" format: PBKDF2-HMAC-SHA1 PIN key derivation, level-3 AES-256-CBC payloads with per-file salts, and an encrypted `Manifest.exml` authenticator. Enter the same 4 to 16 digit PIN on the phone when prompted. Encrypted backups are marked in the app and need the PIN for verify, pull, and restore. `restore --phone-decrypt` restores the encrypted files as-is and lets the phone validate the PIN and decrypt them; the default path decrypts locally first.
 - GUI (GPUI) with dark and light themes: phone section with a category checklist showing phone-reported counts and sizes, backup location, backups list with per-backup file browsing, and an activity log with expand, copy, and clear.
 - Phone file explorer over MTP. Browse folders on the phone and pull a single photo or video to this computer.
 - Backup browser. Open one backup, browse its files, and pull a single decrypted file out without restoring everything.

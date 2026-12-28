@@ -808,9 +808,32 @@ Windows PC Ghidra batch decompiles:
   `pull-backup` accept `--password`, verify `Manifest.exml`, decrypt
   LEVEL_3 files with SHA1 or SHA512 PBKDF2 fallback, keep media
   category files plaintext, and restore through the normal plaintext
-  staging path. Live validation against the S23 is pending phone
-  reconnect; unit tests cover PBKDF2 vectors, Manifest encryption,
+  staging path. Unit tests cover PBKDF2 vectors, Manifest encryption,
   LEVEL_3 round trip, and encrypted backup load/decrypt.
+- **Live password validation (2026-12-29, SM-S911B).** `backup
+  --categories ALARM --password 482913` succeeded after entering PIN
+  482913 on the phone's `PasswordActivity` (PC syntax prompt "Set a
+  password"). Phone `AdminManager` reported
+  `isEnablePBKDF2V2FromServer result: true`, so `p0.b()` is SHA512 on
+  this device. Despite HostDeviceInfo SecurityLevel LEVEL_3 and
+  ReqItemsInfo SecurityLevel LEVEL_3, phone staged `ALARM.zip`
+  plaintext; Switchback detected plaintext, encrypted it PC-side in
+  LEVEL_3 SHA1 format, wrote `Manifest.exml` (PBKDF2-SHA1 PIN +
+  session dummy authenticator) and stock-schema
+  `backupHistoryInfo.xml` with `<EncBackupVersion>1.0</EncBackupVersion>`
+  plus the fixed-key encrypted Dummy; root SmartSwitchBackup files
+  copied. Dry-run
+  verify and pull with correct PIN passed; wrong PIN rejected.
+  Default restore (local decrypt + plaintext staging) completed with
+  `SMART_SWITCH_COMPLETED`. Stock-phone-decrypt restore
+  (`restore --phone-decrypt`, now a CLI flag) sent HostDeviceInfo
+  LEVEL_3 with backup Dummy, uploaded encrypted ALARM.zip and
+  Manifest.exml, phone PasswordActivity accepted 482913
+  (`p0.l` Manifest check passed), phone decrypted and restored:
+  logcat `DataFlow: Category : ALARM, isSuccess : true` and
+  `PCOtgClientService: _doRestore ... All Done`. This confirms the
+  Manifest, HostDeviceInfo, and LEVEL_3 file crypto are compatible
+  with the stock phone password restore path.
 
 Legacy `HeaderData` password/superKey notes (kept as history; these
 belong to the older `SEncryptionJob`/`SDecryptionJob` Kies file path,

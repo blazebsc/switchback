@@ -65,30 +65,15 @@ fn send_host_device_info(
         .and_then(|v| v.as_str())
         .unwrap_or("14")
         .to_string();
-    let characteristics = device_data
-        .get("Characteristics")
-        .cloned()
-        .unwrap_or(serde_json::json!(""));
     let info = serde_json::json!({
         "OsType": "Android",
         "ModelName": "SmartSwitchPC",
         "OsVer": os_ver,
-        "OneUiVer": 60000,
-        "Vendor": "Samsung",
         "DisplayName": "SmartSwitchPC",
-        "ProtocolVer": "2.6",
-        "D2dProtocolVer": 39,
-        "Version": "4.3.24062_1",
-        "AppVer": "4.3.24062_1",
-        "AppVerCode": 43024062,
         "Dummy": dummy,
         "ConnectType": "pc",
         "SecurityLevel": security_level,
         "IsSSMBackupEnable": true,
-        "Characteristics": characteristics,
-        "SalesCode": "",
-        "ProductType": "",
-        "ProductCode": "",
     });
     let inner = serde_json::json!({
         "command": "send_file",
@@ -119,8 +104,21 @@ fn prompt_phone_password(
     })
     .to_string();
     let mut shown = false;
+    let mut last_error = String::new();
     for _ in 0..300 {
-        let resp = client.vendor_request_wrapped_polls(&cmd, 200)?;
+        let resp = match client.vendor_request_wrapped_polls(&cmd, 30) {
+            Ok(resp) => resp,
+            Err(e) => {
+                let msg = e.to_string();
+                if msg != last_error {
+                    progress!(log, "Phone is busy; still waiting for the password prompt ({msg})");
+                    last_error = msg;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+                continue;
+            }
+        };
+        last_error.clear();
         let status = resp
             .pointer("/data/status")
             .and_then(|v| v.as_str())
@@ -468,6 +466,7 @@ pub fn backup_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
     let dummy_key = password.map(|pin| crate::backup::derive_password_dummy(pin, &dummy));
     if password.is_some() {
         send_host_device_info(client, &device_data, &dummy, "LEVEL_3", log)?;
+        prompt_phone_password(client, "BACKUP", log)?;
     }
     let make_folder = |client: &mut MtpClient<crate::transport::RusbTransport>, name: &str| -> Result<serde_json::Value> {
         let inner = format!("{{\"command\":\"make_folder\",\"code\":0,\"path\":[\"/SmartSwitch/OtgBackupTemp/{name}\"]}}");
@@ -496,7 +495,7 @@ pub fn backup_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
     // Best-effort: on timeout the phone still exports its default set.
     let security_level = if password.is_some() { Some("LEVEL_3") } else { None };
     let mut req_items_text: Option<String> = None;
-    match client.vendor_request_wrapped_polls("{\"command\":\"get_updated_items\",\"code\":0}", 200) {
+    match client.vendor_request_wrapped_polls("{\"command\":\"get_updated_items\",\"code\":0}", 1500) {
         Ok(resp) => {
             let inner = resp
                 .pointer("/data/json")
@@ -528,9 +527,6 @@ pub fn backup_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
         Err(e) => progress!(log, "get_updated_items skipped: {e}"),
     }
     let _ = client.vendor_drain_pending();
-    if password.is_some() {
-        prompt_phone_password(client, "BACKUP", log)?;
-    }
     if skip_export {
         progress!(log, "--skip-export: downloading already-staged categories");
     } else {
@@ -911,6 +907,7 @@ pub fn restore_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
     summary: &crate::backup::BackupSummary,
     categories: &[String],
     password: Option<&str>,
+    phone_decrypt_requested: bool,
     log: &mut dyn FnMut(String),
     events: &mut dyn FnMut(ProgressEvent),
     cancel: &AtomicBool,
@@ -940,12 +937,17 @@ pub fn restore_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
         resp.pointer("/data/status").and_then(|v| v.as_str()).unwrap_or("?")
     );
     let resp = receive_device_info(client, log)?;
+    let device_data = resp.get("data").cloned().unwrap_or(serde_json::Value::Null);
     let target_model = resp
         .pointer("/data/ModelName")
         .and_then(|v| v.as_str())
         .unwrap_or("?")
         .to_string();
     progress!(log, "target model: {target_model} (backup from {})", summary.model);
+    let phone_decrypt = summary.encrypted && phone_decrypt_requested;
+    if phone_decrypt {
+        send_host_device_info(client, &device_data, &summary.dummy, "LEVEL_3", log)?;
+    }
     let make_folder = |client: &mut MtpClient<crate::transport::RusbTransport>, name: &str| -> Result<serde_json::Value> {
         let inner = format!("{{\"command\":\"make_folder\",\"code\":0,\"path\":[\"/SmartSwitch/OtgBackupTemp/{name}\"]}}");
         client.vendor_request_wrapped(&inner)
@@ -955,6 +957,29 @@ pub fn restore_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
     let staging_root = client
         .find_path(storage_id, &["SmartSwitch", "OtgBackupTemp"])?
         .ok_or("OtgBackupTemp folder not found")?;
+    if phone_decrypt {
+        for h in client.object_handles_in(storage_id, staging_root)? {
+            if let Ok(info) = client.object_info(h) {
+                if info.filename == crate::backup::MANIFEST_FILE {
+                    let _ = client.delete_object(h);
+                }
+            }
+        }
+        let manifest = summary
+            .manifest
+            .as_ref()
+            .ok_or("encrypted backup has no Manifest.exml")?;
+        client.send_object(
+            storage_id,
+            0x3000,
+            staging_root,
+            crate::backup::MANIFEST_FILE,
+            manifest,
+            "20261219T160000",
+            "20261219T160000",
+        )?;
+        prompt_phone_password(client, "RESTORE", log)?;
+    }
     // Restore requires ReqItemsInfo.json in staging: fetch the phone's
     // updated-items JSON and upload it back as that file.
     match client.vendor_request_wrapped("{\"command\":\"get_updated_items\",\"code\":0}") {
@@ -1060,7 +1085,11 @@ pub fn restore_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
             if op_cancelled(cancel) {
                 return Err("cancelled by user".into());
             }
-            let plain = crate::backup::decrypt_backup_file_with(summary, file, password)?;
+            let plain = if phone_decrypt {
+                std::fs::read(file)?
+            } else {
+                crate::backup::decrypt_backup_file_with(summary, file, password)?
+            };
             let fmt = if filename.ends_with(".apk") { 0xB802 } else { 0x3000 };
             let sent = client.send_object(storage_id, fmt, parent, &filename, &plain, dates.0, dates.1)?;
             progress!(log, "uploaded {cat}/{filename} -> handle {sent} ({} bytes)", plain.len());
