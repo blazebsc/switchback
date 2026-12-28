@@ -53,6 +53,99 @@ pub fn stock_init(client: &mut MtpClient<crate::transport::RusbTransport>, log: 
     Ok(info)
 }
 
+fn send_host_device_info(
+    client: &mut MtpClient<crate::transport::RusbTransport>,
+    device_data: &serde_json::Value,
+    dummy: &str,
+    security_level: &str,
+    log: &mut dyn FnMut(String),
+) -> Result<()> {
+    let os_ver = device_data
+        .get("OsVer")
+        .and_then(|v| v.as_str())
+        .unwrap_or("14")
+        .to_string();
+    let characteristics = device_data
+        .get("Characteristics")
+        .cloned()
+        .unwrap_or(serde_json::json!(""));
+    let info = serde_json::json!({
+        "OsType": "Android",
+        "ModelName": "SmartSwitchPC",
+        "OsVer": os_ver,
+        "OneUiVer": 60000,
+        "Vendor": "Samsung",
+        "DisplayName": "SmartSwitchPC",
+        "ProtocolVer": "2.6",
+        "D2dProtocolVer": 39,
+        "Version": "4.3.24062_1",
+        "AppVer": "4.3.24062_1",
+        "AppVerCode": 43024062,
+        "Dummy": dummy,
+        "ConnectType": "pc",
+        "SecurityLevel": security_level,
+        "IsSSMBackupEnable": true,
+        "Characteristics": characteristics,
+        "SalesCode": "",
+        "ProductType": "",
+        "ProductCode": "",
+    });
+    let inner = serde_json::json!({
+        "command": "send_file",
+        "code": 0,
+        "path": "/SmartSwitch/OtgAttached/HostDeviceInfo.json",
+        "json": info.to_string(),
+    });
+    let resp = client.vendor_request_wrapped(&inner.to_string())?;
+    progress!(
+        log,
+        "HostDeviceInfo sent (security {}) -> {}",
+        security_level,
+        resp.pointer("/data/count").map(|v| v.to_string()).unwrap_or_else(|| "ok".to_string())
+    );
+    Ok(())
+}
+
+fn prompt_phone_password(
+    client: &mut MtpClient<crate::transport::RusbTransport>,
+    kind: &str,
+    log: &mut dyn FnMut(String),
+) -> Result<()> {
+    progress!(log, "Enter your 4 to 16 digit backup PIN on the phone screen when prompted.");
+    let cmd = serde_json::json!({
+        "command": "enhance_transfer",
+        "code": 0,
+        "type": kind,
+    })
+    .to_string();
+    let mut shown = false;
+    for _ in 0..300 {
+        let resp = client.vendor_request_wrapped_polls(&cmd, 200)?;
+        let status = resp
+            .pointer("/data/status")
+            .and_then(|v| v.as_str())
+            .or_else(|| resp.get("status").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        match status.to_uppercase().as_str() {
+            "SUCCESS" => {
+                progress!(log, "Phone accepted the backup password");
+                return Ok(());
+            }
+            "FAIL" => return Err("phone rejected the password request".into()),
+            "READY" => {
+                if !shown {
+                    progress!(log, "Password screen is open on the phone; waiting for confirmation");
+                    shown = true;
+                }
+            }
+            "BUSY" => shown = true,
+            _ => {}
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+    }
+    Err("timed out waiting for password entry on the phone".into())
+}
+
 
 pub fn mtp_probe_inner(client: &mut MtpClient<crate::transport::RusbTransport>, log: &mut dyn FnMut(String),) -> Result<()> {
     let info = stock_init(client, log)?;
@@ -220,13 +313,40 @@ pub fn mtp_send_probe_inner(client: &mut MtpClient<crate::transport::RusbTranspo
 }
 
 
+#[derive(Clone, Copy)]
+pub enum DownloadMode<'a> {
+    Normal(&'a [u8; 16]),
+    PasswordRaw,
+    PasswordEncrypt(&'a str),
+}
+
+fn looks_like_plaintext(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return true;
+    }
+    if bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(b"\x1f\x8b")
+        || bytes.starts_with(b"\x89PNG")
+        || bytes.starts_with(b"\xff\xd8\xff")
+        || bytes.starts_with(b"SQLite format 3")
+        || bytes.starts_with(b"%PDF-")
+        || bytes.starts_with(b"<?xml")
+        || bytes.starts_with(b"{")
+        || bytes.starts_with(b"[")
+    {
+        return true;
+    }
+    let sample = &bytes[..bytes.len().min(64)];
+    sample.iter().filter(|b| b.is_ascii_graphic() || **b == b' ' || **b == b'\n' || **b == b'\r' || **b == b'\t').count() >= sample.len().saturating_sub(1)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn download_folder(client: &mut MtpClient<crate::transport::RusbTransport>,
     storage_id: u32,
     parent: u32,
     rel: &std::path::Path,
     out_cat: &std::path::Path,
-    key: &[u8; 16],
+    mode: DownloadMode<'_>,
     files: &mut Vec<String>,
     total: &mut u64,
     events: &mut dyn FnMut(ProgressEvent),
@@ -262,7 +382,32 @@ pub fn download_folder(client: &mut MtpClient<crate::transport::RusbTransport>,
         }
         // ponytail: whole-file in memory; stream when large APKs matter.
         let bytes = client.get_object(h)?;
-        crate::backup::write_encrypted_file(&out_cat.join(&rel_str), &bytes, key)?;
+        let out_path = out_cat.join(&rel_str);
+        match mode {
+            DownloadMode::Normal(key) => {
+                crate::backup::write_encrypted_file(&out_path, &bytes, key)?;
+            }
+            DownloadMode::PasswordRaw => {
+                // Phone already encrypted the staged files in password mode.
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&out_path, &bytes)?;
+            }
+            DownloadMode::PasswordEncrypt(dummy_key) => {
+                let category = out_cat.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                if crate::backup::is_media_category(category) || bytes.is_empty() {
+                    // Stock password backups leave multimedia files unencrypted.
+                    std::fs::write(&out_path, &bytes)?;
+                } else {
+                    let ct = crate::backup::encrypt_level3(&bytes, dummy_key, crate::backup::KDF_SHA1)?;
+                    std::fs::write(&out_path, &ct)?;
+                }
+            }
+        }
         *total += bytes.len() as u64;
         done += bytes.len() as u64;
         files.push(rel_str.clone());
@@ -272,14 +417,19 @@ pub fn download_folder(client: &mut MtpClient<crate::transport::RusbTransport>,
 }
 
 
+#[allow(clippy::too_many_arguments)]
 pub fn backup_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
     out: &std::path::Path,
     categories: &[String],
     skip_export: bool,
+    password: Option<&str>,
     log: &mut dyn FnMut(String),
     events: &mut dyn FnMut(ProgressEvent),
     cancel: &AtomicBool,
 ) -> Result<()> {
+    if let Some(pin) = password {
+        crate::backup::validate_pin(pin)?;
+    }
     events(ProgressEvent::phase("Connecting to phone"));
     let _info = stock_init(client, log)?;
     client.vendor_send_control(&[2])?;
@@ -315,6 +465,10 @@ pub fn backup_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
         .and_then(|v| v.as_str())
         .unwrap_or(&model)
         .to_string();
+    let dummy_key = password.map(|pin| crate::backup::derive_password_dummy(pin, &dummy));
+    if password.is_some() {
+        send_host_device_info(client, &device_data, &dummy, "LEVEL_3", log)?;
+    }
     let make_folder = |client: &mut MtpClient<crate::transport::RusbTransport>, name: &str| -> Result<serde_json::Value> {
         let inner = format!("{{\"command\":\"make_folder\",\"code\":0,\"path\":[\"/SmartSwitch/OtgBackupTemp/{name}\"]}}");
         client.vendor_request_wrapped(&inner)
@@ -340,6 +494,8 @@ pub fn backup_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
     // Stock then fetches get_updated_items and uploads a filtered
     // ReqItemsInfo.json (standard MTP SendObject) before RequestBackup.
     // Best-effort: on timeout the phone still exports its default set.
+    let security_level = if password.is_some() { Some("LEVEL_3") } else { None };
+    let mut req_items_text: Option<String> = None;
     match client.vendor_request_wrapped_polls("{\"command\":\"get_updated_items\",\"code\":0}", 200) {
         Ok(resp) => {
             let inner = resp
@@ -347,8 +503,9 @@ pub fn backup_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
                 .and_then(|v| v.as_str())
                 .or_else(|| resp.get("json").and_then(|v| v.as_str()))
                 .unwrap_or("");
-            match crate::backup::build_req_items_info(inner, &device_data, categories) {
+            match crate::backup::build_req_items_info(inner, &device_data, categories, security_level) {
                 Ok((text, count)) => {
+                    req_items_text = Some(text.clone());
                     progress!(log, "ReqItemsInfo: {count} items, {} bytes", text.len());
                     if let Ok(Some(staging)) = client.find_path(storage_id, &["SmartSwitch", "OtgBackupTemp"]) {
                         if let Ok(handles) = client.object_handles_in(storage_id, staging) {
@@ -371,6 +528,9 @@ pub fn backup_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
         Err(e) => progress!(log, "get_updated_items skipped: {e}"),
     }
     let _ = client.vendor_drain_pending();
+    if password.is_some() {
+        prompt_phone_password(client, "BACKUP", log)?;
+    }
     if skip_export {
         progress!(log, "--skip-export: downloading already-staged categories");
     } else {
@@ -464,6 +624,58 @@ pub fn backup_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
         grand_total += client.folder_total_size(storage_id, h).unwrap_or(0);
         cat_handles.push((h, cat));
     }
+    let phone_encrypted = if password.is_some() {
+        let mut sample_encrypted = false;
+        let mut sample_plain = false;
+        if let Some(dk) = dummy_key.as_deref() {
+            'sample: for (h, cat) in &cat_handles {
+                if crate::backup::is_media_category(cat) {
+                    continue;
+                }
+                let Ok(handles) = client.object_handles_in(storage_id, *h) else {
+                    continue;
+                };
+                for fh in handles {
+                    let Ok(info) = client.object_info(fh) else { continue };
+                    if info.format_code == 0x3001 || info.size == 0 || info.size > 2_000_000 {
+                        continue;
+                    }
+                    let Ok(bytes) = client.get_object(fh) else { continue };
+                    for kdf in [crate::backup::KDF_SHA1, crate::backup::KDF_SHA512] {
+                        if let Ok(pt) = crate::backup::decrypt_level3(&bytes, dk, kdf) {
+                            if looks_like_plaintext(&pt) {
+                                sample_encrypted = true;
+                                break 'sample;
+                            }
+                        }
+                    }
+                    if looks_like_plaintext(&bytes) {
+                        sample_plain = true;
+                        break 'sample;
+                    }
+                    break;
+                }
+            }
+        }
+        let manifest = client
+            .find_path(storage_id, &["SmartSwitch", "OtgBackupTemp", crate::backup::MANIFEST_FILE])?
+            .is_some();
+        let encrypted = if sample_encrypted {
+            true
+        } else if sample_plain {
+            false
+        } else {
+            manifest
+        };
+        progress!(
+            log,
+            "password mode: phone staged {} files",
+            if encrypted { "encrypted" } else { "plaintext" }
+        );
+        encrypted
+    } else {
+        false
+    };
     let mut base_done: u64 = 0;
     for (h, cat) in &cat_handles {
         events(ProgressEvent::phase(&format!("Downloading {cat}")));
@@ -474,12 +686,61 @@ pub fn backup_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
             let mut remap = |ev: ProgressEvent| {
                 events(ProgressEvent::step("Downloading backup", ev.current, base_done + ev.done, grand_total));
             };
-            download_folder(client, storage_id, *h, std::path::Path::new(""), &out_cat, &key, &mut files, &mut total_size, &mut remap, cancel)?;
+            let mode = match (password, phone_encrypted) {
+                (Some(_), true) => DownloadMode::PasswordRaw,
+                (Some(_), false) => {
+                    DownloadMode::PasswordEncrypt(dummy_key.as_deref().unwrap_or(""))
+                }
+                (None, _) => DownloadMode::Normal(&key),
+            };
+            download_folder(client, storage_id, *h, std::path::Path::new(""), &out_cat, mode, &mut files, &mut total_size, &mut remap, cancel)?;
         }
         base_done += total_size - before;
         progress!(log, "category {cat}: {} files", files.len());
         if let Some(first) = files.first() {
             items.push((format!("{cat}/{first}"), files.len() as u64));
+        }
+    }
+    // Root metadata files stock keeps in the backup folder.
+    let allowed_root = [
+        "SmartSwitchBackup.json",
+        "SmartSwitchBackup_back.json",
+        "ReqItemsInfo.json",
+        crate::backup::MANIFEST_FILE,
+        "SSMDummyValue.xml",
+        "SSMDummyValue.exml",
+    ];
+    let mut smart_switch_backup: Option<Vec<u8>> = None;
+    if let Ok(handles) = client.object_handles_in(storage_id, staging_root) {
+        for h in handles {
+            let Ok(info) = client.object_info(h) else { continue };
+            if info.format_code == 0x3001 || !allowed_root.contains(&info.filename.as_str()) {
+                continue;
+            }
+            if let Ok(bytes) = client.get_object(h) {
+                if info.filename == "SmartSwitchBackup.json" {
+                    smart_switch_backup = Some(bytes.clone());
+                }
+                std::fs::write(out.join(&info.filename), &bytes)?;
+                progress!(log, "copied staging file {}", info.filename);
+            }
+        }
+    }
+    if let Some(text) = &req_items_text {
+        std::fs::write(out.join("ReqItemsInfo.json"), text)?;
+    }
+    if let Some(bytes) = &smart_switch_backup {
+        if !out.join("SmartSwitchBackup_back.json").exists() {
+            std::fs::write(out.join("SmartSwitchBackup_back.json"), bytes)?;
+        }
+    }
+    if let Some(pin) = password {
+        let manifest_path = out.join(crate::backup::MANIFEST_FILE);
+        if !manifest_path.exists() {
+            std::fs::write(&manifest_path, crate::backup::encrypt_manifest(pin, &dummy))?;
+            progress!(log, "wrote password Manifest.exml");
+        } else {
+            progress!(log, "kept phone-generated Manifest.exml");
         }
     }
     crate::backup::write_history_xml(
@@ -490,6 +751,7 @@ pub fn backup_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
         &crate::backup::iso_now(),
         total_size,
         &items,
+        password.is_some(),
     )?;
     let _ = make_folder(client, "BnRDone");
     progress!(log, "backup written to {} ({} bytes plaintext)", out.display(), total_size);
@@ -643,14 +905,20 @@ pub fn pull_device_file(client: &mut MtpClient<crate::transport::RusbTransport>,
 }
 
 
+#[allow(clippy::too_many_arguments)]
 pub fn restore_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
     backup_dir: &std::path::Path,
     summary: &crate::backup::BackupSummary,
     categories: &[String],
+    password: Option<&str>,
     log: &mut dyn FnMut(String),
     events: &mut dyn FnMut(ProgressEvent),
     cancel: &AtomicBool,
 ) -> Result<()> {
+    if summary.encrypted {
+        let pin = password.ok_or("backup is password protected; enter the backup password")?;
+        crate::backup::verify_backup_password(summary, pin)?;
+    }
     events(ProgressEvent::phase("Connecting to phone"));
     let _info = stock_init(client, log)?;
     client.vendor_send_control(&[2])?;
@@ -792,7 +1060,7 @@ pub fn restore_inner(client: &mut MtpClient<crate::transport::RusbTransport>,
             if op_cancelled(cancel) {
                 return Err("cancelled by user".into());
             }
-            let plain = crate::backup::decrypt_backup_file(file, &summary.key)?;
+            let plain = crate::backup::decrypt_backup_file_with(summary, file, password)?;
             let fmt = if filename.ends_with(".apk") { 0xB802 } else { 0x3000 };
             let sent = client.send_object(storage_id, fmt, parent, &filename, &plain, dates.0, dates.1)?;
             progress!(log, "uploaded {cat}/{filename} -> handle {sent} ({} bytes)", plain.len());

@@ -116,8 +116,10 @@ project, AGPL, use the *facts*, don't copy its code):
 1. Session generates random hex `dummy` (32–128 hex chars).
 2. `backupHistoryInfo.xml` in the backup stores `<Dummy>` = AES-128-ECB encryption
    of the dummy hex string under fixed ASCII key **`0b1e96db05d64ea4`**, hex-encoded.
-3. Payload key = `SHA256(dummy_hex_utf8)[:16]`. (Password-protected backups use a
-   different, still-unpublished derivation, even the Analyzer doesn't support them yet.)
+3. Payload key = `SHA256(dummy_hex_utf8)[:16]`. For password-protected
+   backups see the 2026-12-29 password section below: PIN-derived dummy
+   (PBKDF2) plus level-3 payloads (IV16 || salt16 || AES-256-CBC) and
+   encrypted `Manifest.exml`.
 Extra local finds: phone `d6/x.java` static AES key `imissyouhangeena` + fixed IV,
 phone↔phone osmosis file encryption, not the PC backup chain. Mac `KMBase` uses
 Rijndael (AES) + `GetMTPSerialKey/IV` helpers for the MTP-extension path.
@@ -721,7 +723,98 @@ Resolved or narrowed by the Windows build:
   whatever string it receives. Who writes the superKey field at
   backup creation is still not located.
 
-Still open:
+### Password-protected SSM backups resolved (2026-12-29, phone jadx + Ghidra)
+
+The modern Smart Switch folder backup password feature is separate from
+the legacy `HeaderData` (`password`, `superKey`, `zipType`) jobs
+(`SEncryptionJob`, `SDecryptionJob`, old `.data`/`.edata` Kies paths).
+The SSM folder path was recovered from the phone app decompile and
+Windows PC Ghidra batch decompiles:
+
+- **PIN entry lives on the phone.** PC sends the SSM command
+  `enhance_transfer` with `type: "BACKUP"` or `"RESTORE"` (phone
+  `w.c` / `x.f`, PC `SEnhanceTransfer::Do` at 0x70bd90 polls status
+  READY -> SUCCESS). Phone opens `PasswordActivity` in PC mode
+  (`PwServiceType=PC`, `PwBnrType=Backup/Restore`); PC interface is
+  4 to 16 digits (`^[0-9]{4,16}$` for PC service). The phone sends
+  only READY/SUCCESS, never the PIN. Phone stores the PIN in
+  `d6.p0` (`PEncryptionManager.f6786a`). `share_dummy` is sent by PC
+  via `SShareDummyByMtpCmdJob` (0x70c840); phone handler stores
+  `dummy_mine` in peerDevice.f17550x.
+- **Key derivation (`d6.p0`).** `PBKDF2WithHmacSHA1` with 1000
+  iterations (or `PBKDF2WithHmacSHA512` with 220000 iterations when
+  the server flag `PBKDF2_V2` is enabled), 256-bit output, password =
+  PIN bytes (UTF-8), salt = session `Dummy` string UTF-8. Output is
+  hex-encoded uppercase (64 chars) to produce the effective dummy
+  key string (`p0.e`/`p0.g`). `p0.b()` picks SHA1 unless the remote
+  flag enables SHA512. `d6.p0.l` verifies a restore password by
+  decrypting `Manifest.exml` (PBKDF2-HMAC-SHA1 with the session
+  dummy, 32 bytes raw, AES-256-ECB/PKCS5) and checking for
+  `<Enc_level>high</Enc_level>`. If no manifest exists it falls back
+  to the `EncodedCode` verifier path (`p0.c`: AES-256-CBC of
+  `SmartSwitchMobileTestText0192837465)(*&^%$#@!` with random IV,
+  Base64), which stock PC does not use (PC has no EncodedCode /
+  KdfAlgorithm JSON keys).
+- **Encryption level selection.** PC `SSMJsonWriter` sets
+  ReqItemsInfo `SecurityLevel` to `LEVEL_3` when encrypted backup is
+  selected and `LEVEL_1` otherwise (0x7bcf35, also SmartSwitchBackup
+  JSON 0x7c4059). Phone `d1.E` copies ReqItemsInfo SecurityLevel to
+  device via `ve.t.h0()`, and `DummyKeyResolver.getDummyLevel()`
+  returns 1 for LEVEL_3. Stock PC device info JSON has no
+  `KdfAlgorithm`, so the phone peer defaults to
+  `PBKDF2WithHmacSHA1`; `DummyKeyResolver.getDummy()` derives the
+  effective dummy from PIN + phone device Dummy and
+  `peerDevice.t()`.
+- **Payload file format (`d6.x.p` / `d6.x.j`).** LEVEL_1/2: IV(16) ||
+  AES-128-CBC(PKCS7) keyed by SHA256(dummy_string)[:16] (the existing
+  basic chain). LEVEL_3: IV(16) || per-file random salt(16) ||
+  AES-256-CBC(PKCS7) keyed by PBKDF2(dummy_string, salt16, SHA1/1000
+  or SHA512/220000, 32 bytes). Phone `x0.setDummyLevel` sets level 1
+  when `p0.j()` is true, meaning sender device security level >=
+  LEVEL_2, so password backups encrypt non-media category files on
+  the phone; multimedia files are excluded from password encryption.
+- **Backup folder metadata.** `backupHistoryInfo.xml` gets
+  `<EncBackupVersion>1.0</EncBackupVersion>` inside BundleInfo when
+  encrypted (GetBundleInfoElement 0x6b9490 gates on virtual
+  encryption-enabled method; `CreateBackupHistoryDataXml` 0x6cb050
+  checks the phone profile's EncBackupVersion against "1.0").
+  `<Dummy>` is `SUtil::EncryptionString` of the stored session dummy
+  (same fixed-key ECB encoding as basic backups); `<RawDummy>` is a
+  debug fallback when that result is empty. `Manifest.exml` sits in
+  the backup folder root; PC checks its existence to log "Backup data
+  is encrypted" (0x6cab90), requires phone profile
+  `Deviceinfo/Support/EncBackupVersion == 1.0` (else "device doesn't
+  support encrypted backup/restore", 0x6df..., 0x6dde...), and on
+  restore adds `SShareDummyByMtpCmdJob`, checks
+  `SmartSwitchBackup_back.json` and renames it to
+  `SmartSwitchBackup.json` on the phone, then queues
+  `SEnhanceTransfer` with type RESTORE (AddRestoreJob 0x747210).
+  `HostDeviceInfo.json` is sent with `send_file` (`w.m`); phone parses
+  it via `i0.D` / `ve.t.j` into peerDevice, requiring at least
+  ModelName, OsVer, OsType, Dummy, SecurityLevel, ConnectType.
+  `Manifest.exml` is read by phone at
+  `/SmartSwitch/OtgBackupTemp/Manifest.exml` (`rg.j.H`) during
+  password validation.
+- **Switchback implementation.** `backup --password PIN` validates
+  4 to 16 digits, sends HostDeviceInfo (SecurityLevel LEVEL_3), sends
+  `enhance_transfer` BACKUP and waits for the phone PIN prompt,
+  uploads ReqItemsInfo with SecurityLevel LEVEL_3, and during
+  download either keeps phone-staged encrypted files or encrypts
+  plaintext non-media category files locally in LEVEL_3 format. It
+  writes `Manifest.exml`, sets EncBackupVersion 1.0, copies root
+  metadata (`SmartSwitchBackup.json` / `_back.json`,
+  `ReqItemsInfo.json`), and updates `backupHistoryInfo.xml` to the
+  stock `BatchInfomationItem` schema. `restore` / `verify` /
+  `pull-backup` accept `--password`, verify `Manifest.exml`, decrypt
+  LEVEL_3 files with SHA1 or SHA512 PBKDF2 fallback, keep media
+  category files plaintext, and restore through the normal plaintext
+  staging path. Live validation against the S23 is pending phone
+  reconnect; unit tests cover PBKDF2 vectors, Manifest encryption,
+  LEVEL_3 round trip, and encrypted backup load/decrypt.
+
+Legacy `HeaderData` password/superKey notes (kept as history; these
+belong to the older `SEncryptionJob`/`SDecryptionJob` Kies file path,
+not the modern SSM folder password chain):
 
 - Password to payload key derivation: file layer is solved (payload
   key is SHA256(keystring ANSI)[:16], IV prefix, AES-CBC), and the

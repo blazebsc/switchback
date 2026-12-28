@@ -19,12 +19,12 @@ fn usage() {
     eprintln!("  mtp-send send a probe file to the phone and read it back");
     eprintln!("  vendor   vendor-ext session: control + encrypted check_version");
     eprintln!("  mtp-vendor send check_version over the 9501/9502 channel");
-    eprintln!("  backup [--out DIR] [--categories A,B]  full backup to encrypted folder");
-    eprintln!("  restore [--execute] [--categories A,B] <dir>  restore (dry-run default)");
+    eprintln!("  backup [--out DIR] [--categories A,B] [--password PIN]  full backup to encrypted folder");
+    eprintln!("  restore [--execute] [--categories A,B] [--password PIN] <dir>  restore (dry-run default)");
     eprintln!("  categories  list backup categories and sizes from the phone");
     eprintln!("  ls [path]  list a folder on the phone");
     eprintln!("  pull <remote/path> <dest>  download one file from the phone");
-    eprintln!("  pull-backup <backup_dir> <category/file> <dest>  decrypt one backed-up file");
+    eprintln!("  pull-backup [--password PIN] <backup_dir> <category/file> <dest>  decrypt one backed-up file");
     eprintln!("  gui      open the desktop app (default when built with --features gui)");
     eprintln!("  version  print the version");
 }
@@ -190,6 +190,7 @@ fn mtp_vendor_probe() -> Result<()> {
 fn backup_cmd(args: &[String]) -> Result<()> {
     let mut out_dir: Option<String> = None;
     let mut categories: Vec<String> = Vec::new();
+    let mut password: Option<String> = None;
     let mut skip_export = false;
     let mut i = 0;
     while i < args.len() {
@@ -200,6 +201,10 @@ fn backup_cmd(args: &[String]) -> Result<()> {
             }
             "--categories" if i + 1 < args.len() => {
                 categories = args[i + 1].split(',').map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty()).collect();
+                i += 1;
+            }
+            "--password" if i + 1 < args.len() => {
+                password = Some(args[i + 1].clone());
                 i += 1;
             }
             "--skip-export" => {
@@ -214,7 +219,7 @@ fn backup_cmd(args: &[String]) -> Result<()> {
     let transport = transport::open_mtp_phone()?;
     let mut client = MtpClient::new(transport);
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let result = backup_inner(&mut client, &out, &categories, skip_export, &mut |m: String| println!("{m}"), &mut |_| {}, &cancel);
+    let result = backup_inner(&mut client, &out, &categories, skip_export, password.as_deref(), &mut |m: String| println!("{m}"), &mut |_| {}, &cancel);
     if std::env::var_os("SWITCHBACK_NO_CLOSE").is_none() {
         let _ = client.close();
     }
@@ -225,6 +230,7 @@ fn restore_cmd(args: &[String]) -> Result<()> {
     let mut execute = false;
     let mut categories: Vec<String> = Vec::new();
     let mut backup_dir: Option<String> = None;
+    let mut password: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -233,13 +239,24 @@ fn restore_cmd(args: &[String]) -> Result<()> {
                 categories = args[i + 1].split(',').map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty()).collect();
                 i += 1;
             }
+            "--password" if i + 1 < args.len() => {
+                password = Some(args[i + 1].clone());
+                i += 1;
+            }
             other if !other.starts_with("--") => backup_dir = Some(other.to_string()),
             other => return Err(format!("unknown restore arg: {other}").into()),
         }
         i += 1;
     }
-    let backup_dir = std::path::PathBuf::from(backup_dir.ok_or("usage: restore [--execute] [--categories A,B] <backup_dir>")?);
+    let backup_dir = std::path::PathBuf::from(backup_dir.ok_or("usage: restore [--execute] [--categories A,B] [--password PIN] <backup_dir>")?);
     let summary = switchback::backup::load_backup(&backup_dir)?;
+    if summary.encrypted {
+        let pin = password
+            .as_deref()
+            .ok_or("this backup is password protected; add --password PIN")?;
+        switchback::backup::verify_backup_password(&summary, pin)?;
+        println!("encrypted backup: password verified");
+    }
     let mut total_files = 0usize;
     let mut total_bytes = 0u64;
     for (cat, files) in &summary.categories {
@@ -247,7 +264,7 @@ fn restore_cmd(args: &[String]) -> Result<()> {
             continue;
         }
         for f in files {
-            let pt = switchback::backup::decrypt_backup_file(f, &summary.key)?;
+            let pt = switchback::backup::decrypt_backup_file_with(&summary, f, password.as_deref())?;
             total_bytes += pt.len() as u64;
             total_files += 1;
         }
@@ -268,7 +285,7 @@ fn restore_cmd(args: &[String]) -> Result<()> {
     let transport = transport::open_mtp_phone()?;
     let mut client = MtpClient::new(transport);
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let result = restore_inner(&mut client, &backup_dir, &summary, &categories, &mut |m: String| println!("{m}"), &mut |_| {}, &cancel);
+    let result = restore_inner(&mut client, &backup_dir, &summary, &categories, password.as_deref(), &mut |m: String| println!("{m}"), &mut |_| {}, &cancel);
     if std::env::var_os("SWITCHBACK_NO_CLOSE").is_none() {
         let _ = client.close();
     }
@@ -333,14 +350,29 @@ fn pull_cmd(args: &[String]) -> Result<()> {
 }
 
 fn pull_backup_cmd(args: &[String]) -> Result<()> {
-    if args.len() != 3 {
-        return Err("usage: pull-backup <backup_dir> <category/file> <dest>".into());
+    let mut positional: Vec<String> = Vec::new();
+    let mut password: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--password" && i + 1 < args.len() {
+            password = Some(args[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        if args[i].starts_with("--") {
+            return Err(format!("unknown pull-backup arg: {}", args[i]).into());
+        }
+        positional.push(args[i].clone());
+        i += 1;
     }
-    let backup_dir = std::path::PathBuf::from(&args[0]);
+    if positional.len() != 3 {
+        return Err("usage: pull-backup [--password PIN] <backup_dir> <category/file> <dest>".into());
+    }
+    let backup_dir = std::path::PathBuf::from(&positional[0]);
     let summary = switchback::backup::load_backup(&backup_dir)?;
-    let src = backup_dir.join(&args[1]);
-    let bytes = switchback::backup::decrypt_backup_file(&src, &summary.key)?;
-    let dest = std::path::PathBuf::from(&args[2]);
+    let src = backup_dir.join(&positional[1]);
+    let bytes = switchback::backup::decrypt_backup_file_with(&summary, &src, password.as_deref())?;
+    let dest = std::path::PathBuf::from(&positional[2]);
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }

@@ -129,6 +129,7 @@ struct BackupEntry {
     files: u64,
     bytes: u64,
     modified_unix: u64,
+    encrypted: bool,
 }
 
 fn scan_backups(parent: &Path) -> Vec<BackupEntry> {
@@ -150,6 +151,7 @@ fn scan_backups(parent: &Path) -> Vec<BackupEntry> {
                 categories: summary.categories.len(),
                 files,
                 bytes,
+                encrypted: summary.encrypted,
             });
         }
     }
@@ -545,6 +547,9 @@ struct GuiApp {
     items: Vec<ItemCatState>,
     out_dir: Entity<InputState>,
     backups_parent: Entity<InputState>,
+    backup_password: Entity<InputState>,
+    restore_password: Entity<InputState>,
+    encrypt_backup: bool,
     category_filter: Entity<InputState>,
     backup_filter: Entity<InputState>,
     backups: Vec<BackupEntry>,
@@ -563,7 +568,6 @@ struct GuiApp {
     explorer_scroll: ScrollHandle,
     browse_scroll: ScrollHandle,
     backup_browse: Option<PathBuf>,
-    backup_browse_key: Option<[u8; 16]>,
     backup_files: Vec<BackupFileEntry>,
     selected_backup_file: Option<usize>,
     activity_expanded: bool,
@@ -596,6 +600,17 @@ impl GuiApp {
             items: Vec::new(),
             out_dir: cx.new(|cx| InputState::new(window, cx).default_value(default_out_dir())),
             backups_parent: cx.new(|cx| InputState::new(window, cx).default_value(initial_parent)),
+            backup_password: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value("")
+                    .placeholder("PIN, 4 to 16 digits")
+            }),
+            restore_password: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value("")
+                    .placeholder("Backup PIN")
+            }),
+            encrypt_backup: false,
             category_filter: cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value("")
@@ -622,7 +637,6 @@ impl GuiApp {
             explorer_scroll: ScrollHandle::new(),
             browse_scroll: ScrollHandle::new(),
             backup_browse: None,
-            backup_browse_key: None,
             backup_files: Vec::new(),
             selected_backup_file: None,
             activity_expanded: false,
@@ -966,7 +980,6 @@ impl GuiApp {
                 }
                 let n = entries.len() as u64;
                 self.backup_files = entries;
-                self.backup_browse_key = Some(summary.key);
                 self.backup_browse = Some(dir);
                 self.selected_backup_file = None;
                 self.log_lines.push(SharedString::from(format!(
@@ -989,7 +1002,6 @@ impl GuiApp {
 
     fn close_backup_browse(&mut self, cx: &mut Context<Self>) {
         self.backup_browse = None;
-        self.backup_browse_key = None;
         self.backup_files.clear();
         self.selected_backup_file = None;
         cx.notify();
@@ -1011,9 +1023,10 @@ impl GuiApp {
             name: src.name.clone(),
             bytes: src.bytes,
         };
-        let Some(key) = self.backup_browse_key else {
+        let Some(dir) = self.backup_browse.clone() else {
             return;
         };
+        let password = self.restore_password.read(cx).value().to_string();
         let dest = unique_dest(pulled_dir().join(&entry.category).join(&entry.name));
         let (tx, _cancel) = self.begin_job("Pull running", cx);
         std::thread::spawn(move || {
@@ -1021,7 +1034,16 @@ impl GuiApp {
                 let _ = tx.send(m);
             };
             let result = (|| -> Result<()> {
-                let bytes = switchback::backup::decrypt_backup_file(&entry.path, &key)?;
+                let summary = switchback::backup::load_backup(&dir)?;
+                let pin = if summary.encrypted {
+                    if password.is_empty() {
+                        return Err("backup is encrypted; enter the backup PIN first".into());
+                    }
+                    Some(password.as_str())
+                } else {
+                    None
+                };
+                let bytes = switchback::backup::decrypt_backup_file_with(&summary, &entry.path, pin)?;
                 if let Some(parent) = dest.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
@@ -1079,6 +1101,7 @@ impl GuiApp {
             cx.notify();
             return;
         };
+        let password = self.restore_password.read(cx).value().to_string();
         let (tx, cancel_flag) = self.begin_job("Verify running", cx);
         std::thread::spawn(move || {
             let send = |m: GuiMsg| {
@@ -1090,6 +1113,19 @@ impl GuiApp {
                     send(GuiMsg::Log(format!("VERIFY_ERROR load_backup failed: {e}")));
                     return;
                 }
+            };
+            let pin = if summary.encrypted {
+                if password.is_empty() {
+                    send(GuiMsg::Log("VERIFY_ERROR backup is encrypted; enter the backup PIN first".to_string()));
+                    return;
+                }
+                if let Err(e) = switchback::backup::verify_backup_password(&summary, &password) {
+                    send(GuiMsg::Log(format!("VERIFY_ERROR {e}")));
+                    return;
+                }
+                Some(password.as_str())
+            } else {
+                None
             };
             let mut total: u64 = 0;
             for (_, files) in &summary.categories {
@@ -1107,7 +1143,7 @@ impl GuiApp {
                         return;
                     }
                     let size = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
-                    match switchback::backup::decrypt_backup_file(f, &summary.key) {
+                    match switchback::backup::decrypt_backup_file_with(&summary, f, pin) {
                         Ok(_) => {
                             ok_files += 1;
                             done += size;
@@ -1252,6 +1288,19 @@ impl GuiApp {
             return;
         }
         let out = PathBuf::from(self.out_dir.read(cx).value().as_ref());
+        let password = if self.encrypt_backup {
+            let pin = self.backup_password.read(cx).value().to_string();
+            if let Err(e) = switchback::backup::validate_pin(&pin) {
+                self.log_lines.push(SharedString::from(format!(
+                    "Enter a backup PIN of 4 to 16 digits, or untick Encrypt backup. ({e})"
+                )));
+                cx.notify();
+                return;
+            }
+            Some(pin)
+        } else {
+            None
+        };
         self.active_backup_dir = Some(out.clone());
         self.backup_summary = None;
         let (tx, cancel_flag) = self.begin_job("Backup running", cx);
@@ -1266,6 +1315,7 @@ impl GuiApp {
                     &out,
                     &categories,
                     false,
+                    password.as_deref(),
                     &mut |m: String| {
                         let _ = tx_log.send(GuiMsg::Log(m));
                     },
@@ -1296,6 +1346,7 @@ impl GuiApp {
             return;
         };
         let categories = self.selected_categories();
+        let password = self.restore_password.read(cx).value().to_string();
         let (tx, cancel_flag) = self.begin_job(
             if execute {
                 "Restore running"
@@ -1315,6 +1366,19 @@ impl GuiApp {
                     return;
                 }
             };
+            let pin = if summary.encrypted {
+                if password.is_empty() {
+                    send("RESTORE_ERROR backup is encrypted; enter the backup PIN first".to_string());
+                    return;
+                }
+                if let Err(e) = switchback::backup::verify_backup_password(&summary, &password) {
+                    send(format!("RESTORE_ERROR {e}"));
+                    return;
+                }
+                Some(password.as_str())
+            } else {
+                None
+            };
             send(format!(
                 "backup {}: model={} categories={}",
                 dir.display(),
@@ -1326,7 +1390,7 @@ impl GuiApp {
                     continue;
                 }
                 if let Some(first) = files.first() {
-                    match switchback::backup::decrypt_backup_file(first, &summary.key) {
+                    match switchback::backup::decrypt_backup_file_with(&summary, first, pin) {
                         Ok(pt) => send(format!(
                             "validate {cat}: {} -> {} bytes ok",
                             first.display(),
@@ -1350,6 +1414,7 @@ impl GuiApp {
                     &dir,
                     &summary,
                     &categories,
+                    pin,
                     &mut |m: String| {
                         let _ = tx_log.send(GuiMsg::Log(m));
                     },
@@ -2130,6 +2195,49 @@ impl Render for GuiApp {
                             .gap_2()
                             .child(div().w(px(100.0)).flex_shrink_0().child(muted_text(&tk, "Backups folder")))
                             .child(Input::new(&self.backups_parent).flex_1().min_w_0()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div().w(px(100.0)).flex_shrink_0().child(
+                                    Checkbox::new("encrypt-backup")
+                                        .label("Encrypt backup")
+                                        .checked(self.encrypt_backup)
+                                        .disabled(self.running)
+                                        .on_click(cx.listener(|this, checked, _w, cx| {
+                                            this.encrypt_backup = *checked;
+                                            cx.notify();
+                                        })),
+                                ),
+                            )
+                            .child(
+                                Input::new(&self.backup_password)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .disabled(self.running || !self.encrypt_backup),
+                            ),
+                    )
+                    .when(
+                        self.selected_backup.as_ref().and_then(|d| {
+                            self.backups.iter().find(|b| &b.dir == d).map(|b| b.encrypted)
+                        }).unwrap_or(false),
+                        |this| {
+                            this.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div().w(px(100.0)).flex_shrink_0().child(muted_text(&tk, "Backup PIN")),
+                                    )
+                                    .child(Input::new(&self.restore_password).flex_1().min_w_0()),
+                            )
+                        },
                     ),
             )
             .child(hairline(&tk));
@@ -2348,11 +2456,12 @@ impl Render for GuiApp {
                         },
                         title: name,
                         subtitle: Some(format!(
-                            "{} · {} · {} · {}",
+                            "{} · {} · {} · {}{}",
                             b.model,
                             plural(b.categories as u64, "category", "categories"),
                             plural(b.files, "file", "files"),
                             human_bytes(b.bytes),
+                            if b.encrypted { " · Encrypted" } else { "" },
                         )),
                         trailing: Some(age_label(b.modified_unix)),
                         selected: is_selected,

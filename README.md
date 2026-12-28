@@ -36,6 +36,7 @@ To regenerate `shaders/`, compile `shaders.hlsl` from `gpui_renderer_d3d11` with
 
 - Full and selective backup into the stock-compatible encrypted layout (category folders plus `backupHistoryInfo.xml`), so backups stay readable by tools that understand the Samsung format.
 - Restore from a Switchback or stock-format backup, with a dry-run validation mode that decrypts and checks files first.
+- Password-protected backups using the stock Smart Switch "Encrypt backup data" format: PBKDF2-HMAC-SHA1 PIN key derivation, level-3 AES-256-CBC payloads with per-file salts, and an encrypted `Manifest.exml` authenticator. Enter the same 4 to 16 digit PIN on the phone when prompted. Encrypted backups are marked in the app and need the PIN for verify, pull, and restore.
 - GUI (GPUI) with dark and light themes: phone section with a category checklist showing phone-reported counts and sizes, backup location, backups list with per-backup file browsing, and an activity log with expand, copy, and clear.
 - Phone file explorer over MTP. Browse folders on the phone and pull a single photo or video to this computer.
 - Backup browser. Open one backup, browse its files, and pull a single decrypted file out without restoring everything.
@@ -79,11 +80,14 @@ switchback devices                 # list connected Samsung devices
 switchback categories              # categories and sizes from the phone
 switchback backup --out ~/backups/phone1
 switchback backup --categories ALARM,CONTACT --out ~/backups/alarms
+switchback backup --password 1234 --out ~/backups/phone1  # enter 1234 on the phone too
 switchback restore ~/backups/phone1            # dry run, decrypts and validates
 switchback restore --execute ~/backups/phone1  # restore to the connected phone
+switchback restore --password 1234 --execute ~/backups/phone1
 switchback ls Pictures                         # browse folders on the phone
 switchback pull Pictures/photo.jpg ~/photo.jpg # download one file from the phone
 switchback pull-backup ~/backups/phone1 PHOTO/IMG_0001.jpg ~/IMG_0001.jpg
+switchback pull-backup --password 1234 ~/backups/phone1 ALARM/ALARM.zip ~/ALARM.zip
 ```
 
 ## How it works
